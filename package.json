@@ -1,6 +1,6 @@
 {
   "name": "pi-provider-proxy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Per-provider HTTP proxy routing for pi. Turn a proxy on or off for each provider (and pick a different proxy per provider) at runtime, without touching pi's global httpProxy.",
   "keywords": [
     "pi-package",
