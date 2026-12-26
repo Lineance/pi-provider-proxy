@@ -4,7 +4,11 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { peekGlobalDispatcher } from "../src/core/global-symbols.js";
+import {
+  GLOBAL_DISPATCHER_SYMBOL,
+  LEGACY_GLOBAL_DISPATCHER_SYMBOL,
+  peekGlobalDispatcher,
+} from "../src/core/global-symbols.js";
 import {
   resetUndiciCache,
   resolveUndici,
@@ -46,6 +50,20 @@ function piTree(): { entry: string; mainEntry: string; packageDir: string } {
 let tree: ReturnType<typeof piTree>;
 let PI_ENTRY: string;
 
+/** A throwaway directory holding a minimal `undici` package. */
+function undiciPackage(): string {
+  const root = mkdtempSync(join(tmpdir(), "ppp-undici-"));
+  tempDirs.push(root);
+  const dir = join(root, "undici");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "undici", version: "8.12.3", main: "index.js" }),
+  );
+  writeFileSync(join(dir, "index.js"), "export {};");
+  return dir;
+}
+
 beforeAll(() => {
   tree = piTree();
   PI_ENTRY = tree.mainEntry;
@@ -79,11 +97,20 @@ describe("undiciCandidates", () => {
     expect(reasons).toContain("pi package directory");
   });
 
+  it("ends with the extension's own package, which may follow package.json", () => {
+    const candidates = undiciCandidates({ argv1: "", env: {} });
+    const last = candidates.at(-1);
+    expect(last?.reason).toBe("pi-provider-proxy dependency");
+    expect(last?.allowPackageEntry).toBe(true);
+    expect(last?.anchor).toMatch(/[\\/]core[\\/]undici\.[jt]s$/);
+  });
+
   it("walks up from the entry script to the pi package", () => {
     const candidates = undiciCandidates({ argv1: tree.mainEntry, env: {} });
     expect(candidates.map((candidate) => candidate.anchor)).toEqual([
       tree.mainEntry,
       join(tree.packageDir, "dist", "index.js"),
+      expect.any(String),
     ]);
   });
 
@@ -92,9 +119,9 @@ describe("undiciCandidates", () => {
     expect(candidates[0]?.reason).toBe("pi entry script");
   });
 
-  it("works without an entry script", () => {
+  it("still offers the packaged dependency without an entry script", () => {
     const candidates = undiciCandidates({ argv1: "", env: {} });
-    expect(candidates).toEqual([]);
+    expect(candidates.map((candidate) => candidate.reason)).toEqual(["pi-provider-proxy dependency"]);
   });
 });
 
@@ -169,11 +196,79 @@ describe("resolveUndici", () => {
     expect((failure as UndiciResolutionError).message).toMatch(/Could not resolve/);
   });
 
+  it("ignores a bare-specifier resolve result from a pi-side anchor", async () => {
+    // Bun returns the specifier unchanged instead of an absolute path; that hit
+    // says nothing about pi's own instance, so it must not be trusted.
+    const fake = createFakeUndici();
+    const loadModule = vi.fn(() => Promise.resolve(fake.module));
+    const resolveFromAnchor = vi.fn((anchor: string) =>
+      anchor.includes("pi-coding-agent") ? "undici" : "/fake/undici/index.js",
+    );
+
+    const resolution = await resolveUndici(
+      resolutionOptions({ loadModule, resolveFromAnchor, argv1: join(tree.packageDir, "dist", "index.js") }),
+    );
+
+    expect(resolution.path).toBe("/fake/undici/index.js");
+  });
+
+  it("follows undici/package.json to the packaged entry when Bun only offers its stub", async () => {
+    // Bun answers `resolve("undici")` with its built-in stub; the package.json
+    // subpath is the only way to the real, loadable files.
+    const dir = undiciPackage();
+    const manifestPath = join(dir, "package.json");
+    const entry = join(dir, "index.js");
+    const fake = createFakeUndici();
+    const resolveFromAnchor = vi.fn((_anchor: string, specifier: string) =>
+      specifier === "undici" ? "undici" : manifestPath,
+    );
+    const loadModule = vi.fn((target: string) => {
+      expect(target).toBe(entry);
+      return Promise.resolve(fake.module);
+    });
+
+    const resolution = await resolveUndici(
+      resolutionOptions({ argv1: "", env: {}, loadModule, resolveFromAnchor }),
+    );
+
+    expect(resolution.module).toBe(fake.module);
+    expect(resolution.path).toBe(entry);
+  });
+
+  it("rejects undici classes that only exist but have no dispatcher API", async () => {
+    // Bun's built-in stub: callable constructors without a dispatcher prototype.
+    function Stub(): Record<string, unknown> {
+      return {};
+    }
+    const stub = {
+      Dispatcher: Stub,
+      Agent: Stub,
+      ProxyAgent: Stub,
+      getGlobalDispatcher: () => ({ dispatch: () => true }),
+      setGlobalDispatcher: () => undefined,
+    };
+    const fake = createFakeUndici();
+    let call = 0;
+    const loadModule = vi.fn(() => {
+      call += 1;
+      return Promise.resolve(call === 1 ? stub : fake.module);
+    });
+
+    const resolution = await resolveUndici(
+      resolutionOptions({
+        loadModule,
+        resolveFromAnchor: (anchor) => `/fake/${String(anchor.length)}/undici/index.js`,
+      }),
+    );
+
+    expect(resolution.module).toBe(fake.module);
+    expect(loadModule).toHaveBeenCalledTimes(2);
+  });
+
   it("reports whether pi's dispatcher slot is already populated", async () => {
     const fake = createFakeUndici();
     const previous = peekGlobalDispatcher();
-    (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")] =
-      createFakeDispatcher("pi");
+    (globalThis as unknown as Record<symbol, unknown>)[GLOBAL_DISPATCHER_SYMBOL] = createFakeDispatcher("pi");
 
     try {
       const resolution = await resolveUndici(
@@ -184,7 +279,27 @@ describe("resolveUndici", () => {
       );
       expect(resolution.affectsPi).toBe(true);
     } finally {
-      (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")] = previous;
+      (globalThis as unknown as Record<symbol, unknown>)[GLOBAL_DISPATCHER_SYMBOL] = previous;
+    }
+  });
+
+  it("falls back to the legacy dispatcher slot used by undici 7", () => {
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+    const v2 = slots[GLOBAL_DISPATCHER_SYMBOL];
+    const v1 = slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL];
+    const legacy = createFakeDispatcher("undici7");
+
+    try {
+      slots[GLOBAL_DISPATCHER_SYMBOL] = undefined;
+      slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL] = legacy;
+      expect(peekGlobalDispatcher()).toBe(legacy);
+
+      const current = createFakeDispatcher("undici8");
+      slots[GLOBAL_DISPATCHER_SYMBOL] = current;
+      expect(peekGlobalDispatcher()).toBe(current);
+    } finally {
+      slots[GLOBAL_DISPATCHER_SYMBOL] = v2;
+      slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL] = v1;
     }
   });
 });

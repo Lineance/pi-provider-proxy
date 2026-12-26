@@ -1,11 +1,11 @@
 /**
  * Minimal structural types for the parts of `undici` this extension touches.
  *
- * We deliberately do NOT depend on the `undici` package at runtime: pi already
- * owns one instance, and mixing a second copy of undici with pi's fetcher is the
- * exact failure mode documented in pi's own HTTP dispatcher ("compressed
- * responses consumed through another undici copy"). Instead we resolve pi's
- * instance at runtime and type against this structural subset.
+ * The extension never imports `undici` statically: it resolves a copy at
+ * runtime (pi's own instance when it is loadable, otherwise the packaged
+ * dependency) and types against this structural subset. Instances from
+ * different copies interoperate because undici keeps the process-wide
+ * dispatcher in a `Symbol.for()` slot on `globalThis`.
  */
 
 /** Options handed to a dispatcher by `fetch`. Only `origin` is inspected. */

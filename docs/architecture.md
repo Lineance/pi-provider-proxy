@@ -10,8 +10,10 @@ The obvious implementation — wrap `globalThis.fetch` and pass a `dispatcher` w
    `httpProxy`/`HTTPS_PROXY` is set. The request still goes through the proxy.
 2. **It misses whole transports.** Providers using WebSocket transports never call `fetch`; SDKs can
    also hold a reference to `fetch` captured at import time.
-3. **It duplicates undici.** A second `undici` copy in a dispatcher passed to pi's fetch is exactly
-   the pairing pi warns about (mismatched generations break response decoding).
+3. **It duplicates undici.** A second `undici` copy in a dispatcher passed to pi's fetch is the
+   pairing pi warns about (mismatched generations break response decoding). This extension installs
+   its dispatcher through the process-wide dispatcher slot instead, and keeps to pi's undici
+   generation — see "Reusing pi's undici instance".
 4. **It loses pi's dispatcher tuning** (`httpIdleTimeoutMs`, `autoSelectFamilyAttemptTimeout`).
 
 ## What this extension does instead
@@ -40,18 +42,34 @@ pi provider request
 
 ### Reusing pi's undici instance
 
-`resolveUndici()` locates the module pi loaded, in this order:
+`resolveUndici()` locates a loadable undici module, in this order:
 
 1. `PI_PROVIDER_PROXY_UNDICI` (explicit override)
 2. `PI_PACKAGE_DIR` → `<dir>/dist/index.js`
 3. `process.argv[1]` (pi's entry script)
 4. Walk up from that entry looking for `package.json` with `name: "@earendil-works/pi-coding-agent"`,
    then resolve `undici` from the package directory
+5. This package's own dependency (`undici` in `dependencies`)
 
-Resolution uses `createRequire(anchor).resolve("undici")`, so the extension gets the _same_ module
-instance pi uses (Node caches CommonJS modules per resolved file). There is deliberately no
-`dependencies` entry for `undici`: a fallback to a private copy would reintroduce problem 3 above.
-If resolution fails, the extension installs nothing and reports every attempted location.
+Steps 1–4 use `createRequire(anchor).resolve("undici")`, so on a Node pi the extension gets the
+_same_ module instance pi loaded. Step 5 exists because **pi 1.6+ is a standalone Bun binary**: its
+undici lives inside `pi.exe`, nothing undici-shaped exists on disk next to it, and `argv[1]` is not
+an installed pi package, so steps 1–4 cannot succeed.
+
+Step 5 is safe because undici stores the process-wide dispatcher in `globalThis` under
+`Symbol.for("undici.globalDispatcher.2")` (undici 8; undici 7 uses `…\.1`), and every copy in the
+process reads and writes that same slot. pi's fetcher therefore sees a dispatcher installed from this
+package's copy, and `fetch`/`Agent`/`ProxyAgent` stay interchangeable as long as both sides are the
+same undici generation — which a caret range on `undici@^8` keeps true for pi 1.6's bundled 8.12.4.
+
+Bun shadows the bare specifier `undici` with a built-in implementation whose `Agent`/`ProxyAgent`
+have no `dispatch()` at all, so a bare `import("undici")` never reaches the installed package. Both
+`createRequire().resolve("undici")` and `Bun.resolveSync("undici")` return the specifier unchanged
+for that reason. The resolver therefore treats a non-absolute result as "Bun built-in, not a real
+copy" and, for step 5 only, follows `undici/package.json` (a plain file that Bun does resolve) to the
+package's `main` entry. Loaded modules are also checked for a real dispatcher prototype, so a stub
+cannot be accepted by accident. If resolution fails entirely, the extension installs nothing and
+reports every attempted location.
 
 ### Installation timing
 
@@ -112,5 +130,5 @@ fallback exists for every branch.
 - **Integration**: real undici + a local CONNECT proxy + a local target server. `localhost` and
   `127.0.0.1` stand in for two providers; the proxy's tunnel log proves which requests took which
   path — including "a global proxy is configured but this provider is still direct".
-- **Contract**: production code may not import `undici` directly, may only import host-provided
-  packages, and the published tarball must stay dependency-free, small, and contain `dist/index.js`.
+- **Contract**: production code may not import `undici` statically, may only import host-provided
+  packages, and the published tarball must stay small and contain `dist/index.js`.

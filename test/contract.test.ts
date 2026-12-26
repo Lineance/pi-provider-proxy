@@ -19,13 +19,16 @@ function walk(dir: string, files: string[] = []): string[] {
 }
 
 describe("dependency policy", () => {
-  it("keeps runtime dependencies empty and pi as a peer", () => {
+  it("declares only undici at runtime and pi as a peer", () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };
-    expect(manifest.dependencies ?? {}).toEqual({});
+    // pi 1.6+ is a standalone Bun binary: its undici is embedded in the
+    // executable, so the extension ships one and shares the process-wide
+    // dispatcher slot through undici's `Symbol.for()` keys.
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual(["undici"]);
     expect(manifest.peerDependencies?.["@earendil-works/pi-coding-agent"]).toBe("*");
   });
 

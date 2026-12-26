@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve as resolvePath } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isDispatcherLike, peekGlobalDispatcher } from "./global-symbols.js";
 import { UndiciResolutionError, type UndiciModule, type UndiciResolution } from "../types.js";
@@ -27,7 +27,25 @@ export interface UndiciCandidate {
   anchor: string;
   /** Human readable explanation, used in diagnostics. */
   reason: string;
+  /**
+   * Follow a non-absolute answer through `undici/package.json` to the real
+   * package entry. Only the extension's own anchor may do this.
+   *
+   * Bun answers both `resolve("undici")` and `Bun.resolveSync("undici")` with
+   * its own built-in `undici` stub, which has no working dispatchers at all —
+   * but `undici/package.json` is resolved as a normal file.
+   */
+  allowPackageEntry?: boolean;
 }
+
+/** This module's own file: the last-resort anchor for the packaged undici. */
+const OWN_MODULE_PATH = (() => {
+  try {
+    return fileURLToPath(import.meta.url);
+  } catch {
+    return undefined;
+  }
+})();
 
 function defaultReadPackageName(packageJsonPath: string): string | undefined {
   try {
@@ -93,11 +111,94 @@ export function undiciCandidates(options: UndiciResolutionOptions = {}): UndiciC
     }
   }
 
+  // Last resort: the own package. This works when pi is a standalone Bun binary
+  // whose undici is embedded (pi 1.6+), because `undici` is a real dependency
+  // and dispatchers interoperate through undici's globalThis symbol.
+  if (OWN_MODULE_PATH !== undefined) {
+    const ownAnchor = resolvePath(OWN_MODULE_PATH);
+    const existing = candidates.find((candidate) => candidate.anchor === ownAnchor);
+    if (existing !== undefined) {
+      existing.allowPackageEntry = true;
+    } else {
+      candidates.push({
+        anchor: ownAnchor,
+        reason: "pi-provider-proxy dependency",
+        allowPackageEntry: true,
+      });
+    }
+  }
+
   return candidates;
+}
+
+/** True for a specifier that is not a loadable file path. */
+function isBareSpecifier(resolved: string): boolean {
+  if (resolved.startsWith("file:")) return false;
+  return !isAbsolute(resolved);
+}
+
+function readJsonObject(path: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Follow `undici/package.json` to the package's real entry file.
+ *
+ * Bun only takes this route: its built-in `undici` shadows the installed
+ * package for every bare specifier, but the `package.json` subpath is resolved
+ * on disk.
+ */
+function packagedEntry(
+  anchor: string,
+  resolveFromAnchor: (anchor: string, specifier: string) => string | undefined,
+): string | undefined {
+  const manifestPath = resolveFromAnchor(anchor, "undici/package.json");
+  if (!manifestPath || isBareSpecifier(manifestPath) || !existsSync(manifestPath)) return undefined;
+
+  const manifest = readJsonObject(manifestPath);
+  const main = typeof manifest?.["main"] === "string" ? manifest["main"] : "index.js";
+  const entry = resolvePath(dirname(manifestPath), main);
+  return existsSync(entry) ? entry : undefined;
+}
+
+/** Resolve one candidate to a loadable file path. */
+function resolveCandidate(
+  candidate: UndiciCandidate,
+  resolveFromAnchor: (anchor: string, specifier: string) => string | undefined,
+): { resolved: string } | { attempt: string } {
+  const resolved = resolveFromAnchor(candidate.anchor, "undici");
+  if (resolved && !isBareSpecifier(resolved)) return { resolved };
+
+  if (resolved && candidate.allowPackageEntry === true) {
+    const entry = packagedEntry(candidate.anchor, resolveFromAnchor);
+    if (entry !== undefined) return { resolved: entry };
+    return {
+      attempt: `${candidate.reason} (${candidate.anchor}): only Bun's built-in undici stub resolved, and undici/package.json did not lead to a file`,
+    };
+  }
+
+  if (!resolved) {
+    return { attempt: `${candidate.reason} (${candidate.anchor}): undici not resolvable` };
+  }
+  // Bun reports its built-in stub as a bare specifier; that is not pi's copy.
+  return {
+    attempt: `${candidate.reason} (${candidate.anchor}): resolve returned the bare specifier ${JSON.stringify(resolved)}`,
+  };
 }
 
 function isModuleLike(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+/** Agent classes must actually implement the dispatcher API, not just exist. */
+function hasDispatcherPrototype(value: unknown): boolean {
+  return typeof value === "function" && isDispatcherLike((value as { prototype?: unknown }).prototype);
 }
 
 function asUndiciModule(loaded: unknown): UndiciModule | undefined {
@@ -107,10 +208,12 @@ function asUndiciModule(loaded: unknown): UndiciModule | undefined {
   for (const candidate of candidates) {
     if (!isModuleLike(candidate)) continue;
     const { Dispatcher, Agent, ProxyAgent, getGlobalDispatcher, setGlobalDispatcher } = candidate;
+    // The prototype check rejects Bun's built-in `undici` stub, whose classes
+    // are constructors without `dispatch`/`close`/`destroy`.
     if (
       typeof Dispatcher === "function" &&
-      typeof Agent === "function" &&
-      typeof ProxyAgent === "function" &&
+      hasDispatcherPrototype(Agent) &&
+      hasDispatcherPrototype(ProxyAgent) &&
       typeof getGlobalDispatcher === "function" &&
       typeof setGlobalDispatcher === "function"
     ) {
@@ -121,24 +224,32 @@ function asUndiciModule(loaded: unknown): UndiciModule | undefined {
 }
 
 /**
- * Resolve the undici instance pi itself uses.
+ * Resolve the undici instance pi itself uses, falling back to the copy this
+ * package depends on.
  *
- * Never falls back to a bare `import("undici")` from this package: an
- * undeclared second copy is exactly what pi warns about.
+ * pi 1.6+ is a standalone Bun binary whose undici lives inside the executable,
+ * so it cannot be loaded from disk at all. The packaged copy covers that case:
+ * undici keeps the process-wide dispatcher in `globalThis` under
+ * `Symbol.for("undici.globalDispatcher.2")`, and every copy reads and writes the
+ * same slot, so a dispatcher installed from here still drives pi's fetcher.
  */
 export async function resolveUndici(options: UndiciResolutionOptions = {}): Promise<UndiciResolution> {
   const resolveFromAnchor = options.resolveFromAnchor ?? defaultResolveFromAnchor;
   const loadModule = options.loadModule ?? ((path: string) => import(pathToFileURL(path).href));
   const candidates = undiciCandidates(options);
   const attempts: string[] = [];
+  const tried = new Set<string>();
 
   for (const candidate of candidates) {
-    const resolved = resolveFromAnchor(candidate.anchor, "undici");
-    if (!resolved) {
-      attempts.push(`${candidate.reason} (${candidate.anchor}): undici not resolvable`);
+    const outcome = resolveCandidate(candidate, resolveFromAnchor);
+    if ("attempt" in outcome) {
+      attempts.push(outcome.attempt);
       continue;
     }
-    if (attempts.some((attempt) => attempt.includes(resolved))) continue;
+
+    const { resolved } = outcome;
+    if (tried.has(resolved)) continue;
+    tried.add(resolved);
 
     let loaded: unknown;
     try {
@@ -150,7 +261,7 @@ export async function resolveUndici(options: UndiciResolutionOptions = {}): Prom
 
     const module = asUndiciModule(loaded);
     if (!module) {
-      attempts.push(`${candidate.reason} (${resolved}): not an undici module`);
+      attempts.push(`${candidate.reason} (${resolved}): not a usable undici module`);
       continue;
     }
 
@@ -162,7 +273,7 @@ export async function resolveUndici(options: UndiciResolutionOptions = {}): Prom
   }
 
   throw new UndiciResolutionError(
-    "Could not resolve the undici instance pi uses. Set PI_PROVIDER_PROXY_UNDICI to an absolute undici entry file, or run inside a pi process.",
+    "Could not resolve a usable undici instance. Set PI_PROVIDER_PROXY_UNDICI to an absolute undici entry file, or reinstall pi-provider-proxy so its undici dependency is present.",
     attempts,
   );
 }

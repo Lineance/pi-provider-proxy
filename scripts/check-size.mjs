@@ -1,9 +1,9 @@
 /**
  * Package size guard.
  *
- * The published tarball must stay tiny: the extension resolves pi's own undici
- * at runtime, so there is nothing to bundle. A jump in size almost always means
- * something heavy (or a stray node_modules) leaked into `dist/`.
+ * The published tarball must stay tiny: dependencies install separately, and
+ * nothing inside `undici` is bundled into `dist/`. A jump in size almost always
+ * means something heavy (or a stray node_modules) leaked into `dist/`.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -57,8 +57,12 @@ for (const required of [
 }
 
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
-if (manifest.dependencies && Object.keys(manifest.dependencies).length > 0) {
-  fail("runtime dependencies are not allowed; the extension must be dependency-free");
+// One runtime dependency is expected: `undici`, loaded only when pi's own copy
+// cannot be reached (pi 1.6+ standalone binary). Anything else is a mistake.
+const runtimeDependencies = Object.keys(manifest.dependencies ?? {});
+const unexpected = runtimeDependencies.filter((name) => name !== "undici");
+if (unexpected.length > 0) {
+  fail(`unexpected runtime dependencies: ${unexpected.join(", ")} (only undici is allowed)`);
 }
 
 const distFiles = readdirSync(join("dist")).length;

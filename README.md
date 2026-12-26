@@ -37,8 +37,10 @@ startup. Real setups need per-provider decisions:
 decides **per request origin** whether the request goes direct, through a specific proxy, or
 "inherit" (pi's own behaviour).
 
-It does not replace pi's providers, models or credentials, and it does not bundle a second copy of
-undici — it drives the instance pi already loaded.
+It does not replace pi's providers, models or credentials, and it drives pi's existing undici
+fetcher instead of patching `fetch`. pi 1.6+ ships as a standalone binary with undici embedded, so
+the extension carries an undici dependency of its own for that case and shares the process-wide
+dispatcher slot with pi — see [docs/architecture.md](docs/architecture.md).
 
 ## Install
 
@@ -54,7 +56,7 @@ cd pi-provider-proxy && npm install && npm run build
 pi install ./pi-provider-proxy        # or: pi -e ./pi-provider-proxy   (one run only)
 ```
 
-Requires pi with Node 22+ and an ESM loader (any current pi release).
+Requires pi with Node 22+, or the standalone pi binary (pi 1.6+).
 
 Restart pi. Run `/proxy` to confirm the dispatcher is installed:
 
@@ -212,14 +214,16 @@ instead of conflict.
 | `PI_PROVIDER_PROXY_DEBUG=1`                          | Per-request `dispatch host route` lines on stderr                                              |
 | `PI_PROVIDER_PROXY_UNDICI=/abs/path/undici/index.js` | Explicit undici instance (Nix, exotic layouts)                                                 |
 
-The extension never bundles or imports its own `undici` copy — see
-[docs/architecture.md](docs/architecture.md) for why that matters.
+The extension never imports `undici` statically; it resolves a loadable instance at runtime and
+loads it dynamically. Resolution prefers pi's own copy and falls back to the packaged dependency —
+see [docs/architecture.md](docs/architecture.md) for why that is safe.
 
 ## Troubleshooting
 
 **`dispatcher: FAILED — Could not resolve the undici instance pi uses`**
-Set `PI_PROVIDER_PROXY_UNDICI` to the `undici/index.js` inside your pi installation, and include the
-`/proxy` output when reporting.
+This now only happens when the packaged `undici` dependency is missing (an incomplete install).
+Reinstall the package (`pi install npm:pi-provider-proxy`), or set `PI_PROVIDER_PROXY_UNDICI` to a
+`undici/index.js`, and include the `/proxy` output when reporting.
 
 **Provider still times out although the rule says `proxy`**
 Run `/proxy test <provider>` and `/proxy why <host>`. If the host is loopback/private, the guard keeps

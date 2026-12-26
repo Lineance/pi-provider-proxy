@@ -1,6 +1,6 @@
 {
   "name": "pi-provider-proxy",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Per-provider HTTP proxy routing for pi. Turn a proxy on or off for each provider (and pick a different proxy per provider) at runtime, without touching pi's global httpProxy.",
   "keywords": [
     "pi-package",
@@ -65,6 +65,9 @@
       "optional": true
     }
   },
+  "dependencies": {
+    "undici": "^8.12.3"
+  },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.2",
     "@commitlint/cli": "^19.8.1",
@@ -82,7 +85,6 @@
     "publint": "^0.3.12",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.32.0",
-    "undici": "8.12.3",
     "vitest": "^5.1.0"
   },
   "lint-staged": {
