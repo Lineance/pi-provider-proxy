@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. pi reads this file and shows entries newer
 than the installed version after an update, so keep headings in `## [version]` form.
 
-## [0.2.0] - 2026-11-23
+## [0.2.0] - 2026-12-26
 
 Security and correctness hardening from a full implementation audit.
 
