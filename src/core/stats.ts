@@ -1,4 +1,5 @@
 import type { Route } from "./resolve.js";
+import { redactProxyUrl } from "./config.js";
 
 export type RouteKind = Route["kind"];
 
@@ -22,7 +23,9 @@ export class ProxyStats {
 
   record(host: string, route: Route): void {
     this[route.kind] += 1;
-    const detail = route.kind === "proxy" ? route.url : route.reason;
+    // Redacted: the detail line is printed by diagnostics and must not leak
+    // proxy credentials.
+    const detail = route.kind === "proxy" ? redactProxyUrl(route.url) : route.reason;
     this.lastRoutes.delete(host);
     this.lastRoutes.set(host, { host, kind: route.kind, detail, at: Date.now() });
     if (this.lastRoutes.size > MAX_TRACKED_HOSTS) {

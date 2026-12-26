@@ -59,7 +59,10 @@ function portOf(proxyUrl: string | undefined): string {
   if (proxyUrl === undefined) return ":?";
   try {
     const url = new URL(proxyUrl);
-    return url.port === "" ? url.hostname : `:${url.port}`;
+    if (url.port !== "") return `:${url.port}`;
+    // No explicit port: show the scheme default so the token stays `p:443`-style
+    // instead of gluing the hostname onto the `p` prefix.
+    return url.protocol === "https:" ? ":443" : ":80";
   } catch {
     return ":?";
   }

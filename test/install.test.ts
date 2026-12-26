@@ -112,6 +112,30 @@ describe("DispatcherInstaller", () => {
     expect(installer.getState().status).toBe("disabled");
   });
 
+  it("re-targets inherit at pi's NEW dispatcher after pi replaces its own", async () => {
+    const fake = createFakeUndici();
+    const stats = new ProxyStats();
+    const installer = new DispatcherInstaller({
+      resolveRoute: () => ({ kind: "inherit", reason: "test" }),
+      stats,
+      resolveUndici: () => Promise.resolve(resolutionFor(fake)),
+    });
+
+    await installer.ensure();
+    // pi applies new proxy settings by installing a fresh dispatcher.
+    const refreshed = createFakeDispatcher("pi-refreshed");
+    fake.module.setGlobalDispatcher(refreshed);
+
+    await installer.ensure();
+    expect(installer.isActive()).toBe(true);
+
+    // An inherit-routed request must reach the refreshed dispatcher, not the
+    // stale original captured at first install.
+    fake.globalDispatcher().dispatch({ origin: "https://api.example.com", method: "GET", path: "/" }, {});
+    expect(refreshed.dispatches).toHaveLength(1);
+    expect(fake.inherit.dispatches).toHaveLength(0);
+  });
+
   it("uninstall is safe when nothing was installed", async () => {
     const fake = createFakeUndici();
     const { installer } = createInstaller({ fake });

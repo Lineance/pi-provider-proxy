@@ -10,6 +10,9 @@ export type ProviderMode = "inherit" | "direct" | "proxy";
 
 export type StatusLineMode = "auto" | "always" | "off";
 
+/** Whether a project directory may load its own config layer. */
+export type ProjectAccess = "allow" | "deny";
+
 /** One routing rule. */
 export interface RouteRule {
   mode: ProviderMode;
@@ -27,6 +30,8 @@ export interface Config {
   statusLine: StatusLineMode;
   /** Show `direct`/`inherit` rules in the footer. Off by default. */
   statusLineShowDirect: boolean;
+  /** Project directories allowed/denied to load their own layer. Global layer only. */
+  projectAccess: Record<string, ProjectAccess>;
 }
 
 /** Layer value: what a single config file says, before defaults. */
@@ -38,6 +43,7 @@ export interface RawConfig {
   loopbackAlwaysDirect?: boolean;
   statusLine?: StatusLineMode;
   statusLineShowDirect?: boolean;
+  projectAccess?: Record<string, ProjectAccess>;
 }
 
 /** A validation problem, addressed at its JSON path. */
@@ -60,6 +66,7 @@ export const DEFAULT_CONFIG: Config = {
   loopbackAlwaysDirect: true,
   statusLine: "auto",
   statusLineShowDirect: false,
+  projectAccess: {},
 };
 
 const MODES: readonly ProviderMode[] = ["inherit", "direct", "proxy"];
@@ -74,9 +81,17 @@ const TOP_LEVEL_KEYS = new Set([
   "loopbackAlwaysDirect",
   "statusLine",
   "statusLineShowDirect",
+  "projectAccess",
 ]);
 
 const RULE_KEYS = new Set(["mode", "proxy"]);
+
+/**
+ * Object.prototype own keys. A rule map key that collides with one of these
+ * would resolve to an inherited value instead of the stored rule, so rule maps
+ * reject them explicitly instead of misbehaving later.
+ */
+const RESERVED_RULE_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype));
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -101,6 +116,25 @@ export function validateProxyUrl(value: string): string | undefined {
   }
   if (!parsed.hostname) return "proxy URL has no host";
   return undefined;
+}
+
+/**
+ * Proxy URL safe for display and logs: userinfo credentials are masked.
+ *
+ * Proxy URLs may embed credentials (`http://user:pass@proxy:8080`); everything
+ * that renders a rule or logs a route goes through here so those credentials
+ * never reach the screen, the stats table or stderr.
+ */
+export function redactProxyUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.username === "" && url.password === "") return value;
+    if (url.username !== "") url.username = "***";
+    if (url.password !== "") url.password = "***";
+    return url.toString();
+  } catch {
+    return value.replace(/\/\/[^@/]+@/g, "//***@");
+  }
 }
 
 function parseRule(value: unknown, path: string, issues: ConfigIssue[]): RouteRule | undefined {
@@ -161,14 +195,58 @@ function parseRuleMap(value: unknown, path: string, issues: ConfigIssue[]): Reco
     return result;
   }
   for (const [key, rawRule] of Object.entries(value)) {
+    if (key === "__proto__" || RESERVED_RULE_KEYS.has(key)) {
+      issues.push({
+        path: `${path}.${key}`,
+        message: "reserved key — hosts and provider ids may not collide with Object.prototype members",
+      });
+      continue;
+    }
     const rule = parseRule(rawRule, `${path}.${key}`, issues);
     if (rule) result[key] = rule;
   }
   return result;
 }
 
+function parseProjectAccess(
+  value: unknown,
+  path: string,
+  issues: ConfigIssue[],
+): Record<string, ProjectAccess> | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) {
+    issues.push({ path, message: "expected an object mapping project directories to allow|deny" });
+    return undefined;
+  }
+  const result: Record<string, ProjectAccess> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry !== "allow" && entry !== "deny") {
+      issues.push({
+        path: `${path}.${key}`,
+        message: `expected "allow" or "deny" (got ${JSON.stringify(entry)})`,
+      });
+      continue;
+    }
+    result[key] = entry;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+export interface ParseLayerOptions {
+  /**
+   * Whether `projectAccess` is honoured in this layer. Only the global layer
+   * may grant or revoke project access; a project config must never be able to
+   * allowlist itself, so other layers get the key rejected with an issue.
+   */
+  allowProjectAccess?: boolean;
+}
+
 /** Parse one config layer, collecting every problem instead of throwing. */
-export function parseConfigLayer(raw: unknown, label = "config"): ParsedLayer {
+export function parseConfigLayer(
+  raw: unknown,
+  label = "config",
+  options: ParseLayerOptions = {},
+): ParsedLayer {
   const issues: ConfigIssue[] = [];
   const value: RawConfig = {};
 
@@ -226,6 +304,18 @@ export function parseConfigLayer(raw: unknown, label = "config"): ParsedLayer {
   const hosts = parseRuleMap(raw["hosts"], "hosts", issues);
   if (Object.keys(hosts).length > 0) value.hosts = hosts;
 
+  if (raw["projectAccess"] !== undefined) {
+    if (options.allowProjectAccess === true) {
+      const access = parseProjectAccess(raw["projectAccess"], "projectAccess", issues);
+      if (access !== undefined) value.projectAccess = access;
+    } else {
+      issues.push({
+        path: "projectAccess",
+        message: "only honoured in the global layer — ignored here",
+      });
+    }
+  }
+
   return { value, issues };
 }
 
@@ -234,8 +324,10 @@ export function mergeRawConfig(base: RawConfig, override: RawConfig): RawConfig 
   const merged: RawConfig = { ...base, ...override };
   const providers = { ...base.providers, ...override.providers };
   const hosts = { ...base.hosts, ...override.hosts };
+  const projectAccess = { ...base.projectAccess, ...override.projectAccess };
   if (Object.keys(providers).length > 0) merged.providers = providers;
   if (Object.keys(hosts).length > 0) merged.hosts = hosts;
+  if (Object.keys(projectAccess).length > 0) merged.projectAccess = projectAccess;
   return merged;
 }
 
@@ -248,6 +340,7 @@ function withDefaults(raw: RawConfig): Config {
     loopbackAlwaysDirect: raw.loopbackAlwaysDirect ?? DEFAULT_CONFIG.loopbackAlwaysDirect,
     statusLine: raw.statusLine ?? DEFAULT_CONFIG.statusLine,
     statusLineShowDirect: raw.statusLineShowDirect ?? DEFAULT_CONFIG.statusLineShowDirect,
+    projectAccess: raw.projectAccess ?? {},
   };
 }
 
@@ -255,6 +348,8 @@ export interface ConfigLayer {
   /** File path or logical name, used in issue messages. */
   label: string;
   raw: unknown;
+  /** Honour `projectAccess` in this layer (only the global layer should). */
+  allowProjectAccess?: boolean;
 }
 
 export interface ConfigBuildResult {
@@ -271,7 +366,9 @@ export function buildConfig(layers: readonly ConfigLayer[]): ConfigBuildResult {
   let merged: RawConfig = {};
 
   for (const layer of layers) {
-    const parsed = parseConfigLayer(layer.raw, layer.label);
+    const parsed = parseConfigLayer(layer.raw, layer.label, {
+      ...(layer.allowProjectAccess === true ? { allowProjectAccess: true } : {}),
+    });
     for (const issue of parsed.issues) {
       issues.push({ path: issue.path, message: `${layer.label}: ${issue.message}` });
     }
@@ -282,27 +379,42 @@ export function buildConfig(layers: readonly ConfigLayer[]): ConfigBuildResult {
   return { config: withDefaults(merged), issues, layers: contributing };
 }
 
-/** Serialize a config back to a file body (defaults and empty maps omitted). */
+/** Serialize one layer's raw values back to a file body (unset fields and empty maps omitted). */
+export function serializeRawConfig(raw: RawConfig): string {
+  const body: Record<string, unknown> = { $schema: "https://unpkg.com/pi-provider-proxy/schema.json" };
+  if (raw.enabled !== undefined) body["enabled"] = raw.enabled;
+  if (raw.default !== undefined) body["default"] = serializeRule(raw.default);
+  if (raw.loopbackAlwaysDirect !== undefined) body["loopbackAlwaysDirect"] = raw.loopbackAlwaysDirect;
+  if (raw.statusLine !== undefined) body["statusLine"] = raw.statusLine;
+  if (raw.statusLineShowDirect !== undefined) body["statusLineShowDirect"] = raw.statusLineShowDirect;
+  const providers = sortedEntries(raw.providers);
+  if (providers.length > 0) {
+    body["providers"] = Object.fromEntries(providers.map(([key, rule]) => [key, serializeRule(rule)]));
+  }
+  const hosts = sortedEntries(raw.hosts);
+  if (hosts.length > 0) body["hosts"] = Object.fromEntries(hosts);
+  const access = sortedEntries(raw.projectAccess);
+  if (access.length > 0) body["projectAccess"] = Object.fromEntries(access);
+  return `${JSON.stringify(body, null, 2)}\n`;
+}
+
+function sortedEntries<K extends string, V>(record: Record<string, V> | undefined): [K, V][] {
+  if (record === undefined) return [];
+  return Object.entries(record).sort(([a], [b]) => a.localeCompare(b)) as [K, V][];
+}
+
+/** Serialize a resolved config back to a file body (defaults and empty maps omitted). */
 export function serializeConfig(config: Config): string {
-  const body: Record<string, unknown> = {
-    $schema: "https://unpkg.com/pi-provider-proxy/schema.json",
+  return serializeRawConfig({
     enabled: config.enabled,
-    default: serializeRule(config.default),
+    default: config.default,
+    providers: config.providers,
+    hosts: config.hosts,
     loopbackAlwaysDirect: config.loopbackAlwaysDirect,
     statusLine: config.statusLine,
     statusLineShowDirect: config.statusLineShowDirect,
-  };
-  if (Object.keys(config.providers).length > 0) {
-    body["providers"] = Object.fromEntries(
-      Object.entries(config.providers)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, rule]) => [key, serializeRule(rule)]),
-    );
-  }
-  if (Object.keys(config.hosts).length > 0) {
-    body["hosts"] = config.hosts;
-  }
-  return `${JSON.stringify(body, null, 2)}\n`;
+    projectAccess: config.projectAccess,
+  });
 }
 
 function serializeRule(rule: RouteRule): unknown {

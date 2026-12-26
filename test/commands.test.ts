@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -120,6 +120,69 @@ describe("/proxy command", () => {
     expect(runtime.config.enabled).toBe(true);
   });
 
+  it("never leaks another layer's rules into the file it writes", async () => {
+    const projectCwd = mkdtempSync(join(tmpdir(), "ppp-layers-"));
+    try {
+      const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
+      const { ctx } = createFakeContext({
+        models: modelsFor({ "provider-a": "https://api.example.com" }),
+        cwd: projectCwd,
+        projectTrusted: true,
+      });
+      await handleCommand(runtime, "project allow", ctx);
+      await handleCommand(runtime, "project-only proxy http://127.0.0.1:7899 --project", ctx);
+      await handleCommand(runtime, "global-only direct", ctx);
+
+      const globalBody = JSON.parse(readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8")) as {
+        providers?: Record<string, unknown>;
+      };
+      const projectBody = JSON.parse(
+        readFileSync(join(projectCwd, ".pi", "pi-provider-proxy.json"), "utf8"),
+      ) as {
+        providers?: Record<string, unknown>;
+      };
+
+      expect(Object.keys(globalBody.providers ?? {})).toEqual(["global-only"]);
+      expect(Object.keys(projectBody.providers ?? {})).toEqual(["project-only"]);
+      expect(runtime.config.providers["project-only"]).toEqual({
+        mode: "proxy",
+        proxy: "http://127.0.0.1:7899",
+      });
+      expect(runtime.config.providers["global-only"]).toEqual({ mode: "direct" });
+    } finally {
+      rmSync(projectCwd, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses project writes until the layer is allowed", async () => {
+    const projectCwd = mkdtempSync(join(tmpdir(), "ppp-deny-"));
+    try {
+      const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
+      const { ctx, ui } = createFakeContext({
+        models: modelsFor({ "provider-a": "https://api.example.com" }),
+        cwd: projectCwd,
+        projectTrusted: true,
+      });
+      await runtime.refresh(ctx);
+
+      await handleCommand(runtime, "provider-a direct --project", ctx);
+      expect(ui.notifications.at(-1)?.type).toBe("error");
+      expect(ui.notifications.at(-1)?.message).toMatch(/project proxy layer is not enabled/);
+      expect(existsSync(join(projectCwd, ".pi", "pi-provider-proxy.json"))).toBe(false);
+
+      await handleCommand(runtime, "project deny", ctx);
+      expect(runtime.projectDecision).toBe("deny");
+      await handleCommand(runtime, "project", ctx);
+      expect(ui.notifications.at(-1)?.message).toContain("decision: deny");
+      expect(ui.notifications.at(-1)?.message).toContain("never load");
+
+      await handleCommand(runtime, "project clear", ctx);
+      expect(runtime.projectDecision).toBeUndefined();
+    } finally {
+      rmSync(projectCwd, { recursive: true, force: true });
+    }
+  });
+
   it("writes to the project layer on request", async () => {
     const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
     const projectCwd = mkdtempSync(join(tmpdir(), "ppp-proj-"));
@@ -129,7 +192,7 @@ describe("/proxy command", () => {
         cwd: projectCwd,
         projectTrusted: true,
       });
-      await runtime.refresh(ctx);
+      await handleCommand(runtime, "project allow", ctx);
       await handleCommand(runtime, "provider-b direct --project", ctx);
       expect(existsSync(join(projectCwd, ".pi", "pi-provider-proxy.json"))).toBe(true);
     } finally {

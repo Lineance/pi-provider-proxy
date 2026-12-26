@@ -94,6 +94,18 @@ describe("router dispatch", () => {
     expect(stats.lastRoutes.get("b.test")?.detail).toBe(PROXY);
   });
 
+  it("redacts proxy credentials in recorded stats and debug output", () => {
+    const secret = "http://user:pass@127.0.0.1:7890";
+    const { stats, router } = setup({
+      "a.test": { kind: "proxy", url: secret, reason: "r" },
+    });
+
+    router.dispatcher.dispatch(request("https://a.test/"), {});
+
+    expect(stats.lastRoutes.get("a.test")?.detail).not.toContain("user:pass");
+    expect(stats.lastRoutes.get("a.test")?.detail).toContain("***@127.0.0.1:7890");
+  });
+
   it("falls back to inherit when the resolver throws", () => {
     const fake = createFakeUndici();
     const stats = new ProxyStats();

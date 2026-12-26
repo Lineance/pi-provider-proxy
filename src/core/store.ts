@@ -5,11 +5,19 @@
  *   1. `<agent dir>/pi-provider-proxy.json`   (always)
  *   2. `<cwd>/.pi/pi-provider-proxy.json`     (only when the project is trusted)
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { buildConfig, type Config, type ConfigIssue } from "./config.js";
+import {
+  buildConfig,
+  parseConfigLayer,
+  type Config,
+  type ConfigIssue,
+  type ConfigLayer,
+  type ProjectAccess,
+  type RawConfig,
+} from "./config.js";
 
 export const CONFIG_FILE_NAME = "pi-provider-proxy.json";
 
@@ -26,6 +34,15 @@ export function globalConfigPath(env: Record<string, string | undefined> = proce
 
 export function projectConfigPath(cwd: string): string {
   return join(resolve(cwd), ".pi", CONFIG_FILE_NAME);
+}
+
+/**
+ * Canonical key for a project directory, used by the `projectAccess` map.
+ * Case-folded on Windows so `C:\Code` and `c:\code` land on the same entry.
+ */
+export function canonicalProjectPath(cwd: string): string {
+  const resolved = resolve(cwd);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 export interface ReadFileResult {
@@ -106,14 +123,58 @@ export function stripJsonComments(input: string): string {
     out += char;
   }
 
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  return removeTrailingCommas(out);
 }
 
-/** Atomic write: temp file in the same directory, then rename. */
+/**
+ * Drop `,` directly before `}` / `]`, ignoring whitespace — but never inside a
+ * string literal, so values like `"hello, }"` survive untouched.
+ */
+function removeTrailingCommas(input: string): string {
+  let out = "";
+  let inString = false;
+
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index] ?? "";
+    if (inString) {
+      out += char;
+      if (char === "\\") {
+        out += input[index + 1] ?? "";
+        index += 1;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+      continue;
+    }
+    if (char === ",") {
+      let lookahead = index + 1;
+      while (lookahead < input.length && /\s/.test(input[lookahead] ?? "")) lookahead += 1;
+      const next = input[lookahead];
+      if (next === "}" || next === "]") continue;
+    }
+    out += char;
+  }
+
+  return out;
+}
+
+/** Atomic write: temp file in the same directory, then rename. Owner-only on Unix. */
 export function writeConfigFile(path: string, body: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`;
   writeFileSync(temp, body, "utf8");
+  try {
+    // Proxy URLs may carry credentials; keep the file private where the OS
+    // supports permission bits (a no-op on Windows ACLs).
+    chmodSync(temp, 0o600);
+  } catch {
+    // Filesystems without chmod: keep going rather than fail the write.
+  }
   try {
     renameSync(temp, path);
   } catch (error) {
@@ -125,49 +186,100 @@ export function writeConfigFile(path: string, body: string): void {
 export interface LoadConfigOptions {
   cwd: string;
   env?: Record<string, string | undefined> | undefined;
+  /** pi's trust decision for the project; `undefined`/`false` blocks the layer. */
   projectTrusted?: boolean | undefined;
 }
 
 export interface LoadedConfig {
   config: Config;
   issues: ConfigIssue[];
+  /** Layers that contributed at least one value. */
   layers: string[];
   globalPath: string;
   projectPath: string;
   projectLoaded: boolean;
+  /** True when the project layer may be read and written (allow + trusted). */
+  projectAllowed: boolean;
+  /** The global config's `projectAccess` decision for this directory. */
+  projectDecision: ProjectAccess | undefined;
+  /** A project config file exists on disk (whether or not it was read). */
+  projectFileExists: boolean;
+  /** pi's trust decision as passed in (`undefined` = never asked). */
+  projectTrusted: boolean | undefined;
+  /** Issues from reading files (vs parsing), preserved across layer edits. */
+  readIssues: ConfigIssue[];
+  /** Each layer's own values, so writes never leak across layers. */
+  raw: { global: RawConfig; project: RawConfig | undefined };
 }
 
-/** Read both layers and produce the effective config. Never throws. */
+/**
+ * Read both layers and produce the effective config. Never throws.
+ *
+ * The project layer is **opt-in per directory**: it loads only when the global
+ * config allowlists the directory under `projectAccess` *and* pi considers the
+ * project trusted. pi's trust prompt never engages for this file alone (it is
+ * not a trust-requiring resource), so without the explicit allowlist a cloned
+ * repository could otherwise redirect traffic just by shipping the file.
+ */
 export function loadConfig(options: LoadConfigOptions): LoadedConfig {
   const env = options.env ?? process.env;
   const globalPath = globalConfigPath(env);
   const projectPath = projectConfigPath(options.cwd);
+  const readIssues: ConfigIssue[] = [];
+  const layers: ConfigLayer[] = [];
 
   const globalFile = readConfigFile(globalPath);
-  const layers: { label: string; raw: unknown }[] = [];
-  const issues: ConfigIssue[] = [];
-
+  let globalRaw: RawConfig = {};
   if (globalFile.error !== undefined) {
-    issues.push({ path: "", message: globalFile.error });
+    readIssues.push({ path: "", message: globalFile.error });
   } else if (globalFile.raw !== undefined) {
-    layers.push({ label: globalPath, raw: globalFile.raw });
+    const parsed = parseConfigLayer(globalFile.raw, globalPath, { allowProjectAccess: true });
+    for (const issue of parsed.issues) {
+      readIssues.push({ path: issue.path, message: `${globalPath}: ${issue.message}` });
+    }
+    globalRaw = parsed.value;
+    if (Object.keys(parsed.value).length > 0) {
+      layers.push({ label: globalPath, raw: parsed.value, allowProjectAccess: true });
+    }
   }
 
-  const projectAllowed = options.projectTrusted !== false;
+  const decision = globalRaw.projectAccess?.[canonicalProjectPath(options.cwd)];
+  const projectAllowed = decision === "allow" && options.projectTrusted !== false;
+
   const projectFile = projectAllowed ? readConfigFile(projectPath) : {};
-  if (projectFile.error !== undefined) {
-    issues.push({ path: "", message: projectFile.error });
-  } else if (projectFile.raw !== undefined) {
-    layers.push({ label: projectPath, raw: projectFile.raw });
+  const projectFileExists =
+    projectFile.raw !== undefined ||
+    projectFile.error !== undefined ||
+    (!projectAllowed && existsSync(projectPath));
+
+  let projectRaw: RawConfig | undefined;
+  if (projectAllowed) {
+    if (projectFile.error !== undefined) {
+      readIssues.push({ path: "", message: projectFile.error });
+    } else if (projectFile.raw !== undefined) {
+      // A project must never grant itself access: parse without projectAccess.
+      const parsed = parseConfigLayer(projectFile.raw, projectPath, { allowProjectAccess: false });
+      for (const issue of parsed.issues) {
+        readIssues.push({ path: issue.path, message: `${projectPath}: ${issue.message}` });
+      }
+      projectRaw = parsed.value;
+      if (Object.keys(parsed.value).length > 0) layers.push({ label: projectPath, raw: parsed.value });
+    }
   }
 
   const built = buildConfig(layers);
   return {
     config: built.config,
-    issues: [...issues, ...built.issues],
+    issues: [...readIssues, ...built.issues],
     layers: built.layers,
     globalPath,
     projectPath,
-    projectLoaded: layers.some((layer) => layer.label === projectPath),
+    projectLoaded: projectRaw !== undefined,
+    projectAllowed,
+    projectDecision: decision,
+    projectFileExists,
+    projectTrusted: options.projectTrusted,
+    readIssues,
+    raw: { global: globalRaw, project: projectRaw },
   };
 }

@@ -26,6 +26,10 @@ const USAGE = [
   "  /proxy test <provider>        dial the provider baseUrl through the active route",
   "  /proxy why <host|provider>    explain which rule wins",
   "  /proxy stats                  counters since install",
+  "  /proxy project                project-layer status for this directory",
+  "  /proxy project allow          enable this project's .pi proxy config (recorded in the global config)",
+  "  /proxy project deny           never load this project's proxy config",
+  "  /proxy project clear          forget the decision for this directory",
   "  /proxy status                 show status-line settings + preview",
   "  /proxy status auto|always|off  when the footer line is rendered",
   "  /proxy status direct on|off   also list direct rules in the footer",
@@ -89,6 +93,7 @@ export function registerProxyCommand(api: ExtensionAPI, runtime: ProxyRuntime): 
         "status",
         "default",
         "host",
+        "project",
         "test",
         "why",
         ...runtime.knownProviders.keys(),
@@ -159,6 +164,10 @@ export async function handleCommand(
         handleHostRule(runtime, rest, target, ctx);
         return;
       }
+      case "project": {
+        await handleProject(runtime, rest, ctx);
+        return;
+      }
       case "test": {
         await handleTest(runtime, rest[0], ctx);
         return;
@@ -189,7 +198,11 @@ function handleProviderRule(
     return;
   }
 
-  if (mode === "inherit" && rest.length === 1) {
+  if (mode === "inherit") {
+    if (rest.length > 1) {
+      ctx.ui.notify(`pi-provider-proxy: mode "inherit" takes no proxy URL`, "error");
+      return;
+    }
     runtime.setProviderRule(provider, undefined, target);
     ctx.ui.notify(`pi-provider-proxy: ${provider} → inherit (rule removed, saved to ${target})`, "info");
     updateStatus(ctx, runtime);
@@ -199,12 +212,6 @@ function handleProviderRule(
   const { rule, error } = parseRuleArgs(rest);
   if (rule === undefined) {
     ctx.ui.notify(`pi-provider-proxy: ${error ?? "invalid rule"}`, "error");
-    return;
-  }
-  if (mode === "inherit") {
-    runtime.setProviderRule(provider, undefined, target);
-    ctx.ui.notify(`pi-provider-proxy: ${provider} → inherit (rule removed, saved to ${target})`, "info");
-    updateStatus(ctx, runtime);
     return;
   }
 
@@ -253,6 +260,66 @@ function handleHostRule(
     "info",
   );
   updateStatus(ctx, runtime);
+}
+
+async function handleProject(
+  runtime: ProxyRuntime,
+  rest: readonly string[],
+  ctx: ExtensionContext,
+): Promise<void> {
+  const action = rest[0];
+  const cwd = ctx.cwd;
+
+  if (action === undefined) {
+    const decision = runtime.projectDecision;
+    const decisionText = decision === undefined ? "(none yet)" : decision === "allow" ? "allow" : "deny";
+    const state = runtime.projectAllowed
+      ? runtime.configPaths.projectLoaded
+        ? "loaded"
+        : "allowed (no config file yet)"
+      : decision === "allow"
+        ? "allowlisted, but pi considers this project untrusted"
+        : decision === "deny"
+          ? "denied — never loads"
+          : "not loaded";
+    ctx.ui.notify(
+      [
+        `project: ${cwd}`,
+        `config file: ${runtime.projectFileExists ? "found" : "none"} (${runtime.configPaths.project})`,
+        `decision: ${decisionText} — recorded in the global config, never in the project itself`,
+        `layer: ${state}`,
+        "commands: /proxy project allow | deny | clear",
+      ].join("\n"),
+      "info",
+    );
+    return;
+  }
+
+  if (action === "allow" || action === "deny") {
+    runtime.setProjectAccess(cwd, action);
+    await runtime.refresh(ctx);
+    const applied = runtime.projectAllowed
+      ? runtime.configPaths.projectLoaded
+        ? "enabled and loaded"
+        : "enabled (no config file yet)"
+      : "recorded, but not active — trust the project in pi to enable its proxy layer";
+    ctx.ui.notify(
+      `pi-provider-proxy: project proxy config ${action === "allow" ? "allowed" : "denied"} for this directory — ${applied}`,
+      "info",
+    );
+    updateStatus(ctx, runtime);
+    return;
+  }
+
+  if (action === "clear") {
+    runtime.setProjectAccess(cwd, undefined);
+    await runtime.refresh(ctx);
+    ctx.ui.notify("pi-provider-proxy: project decision cleared (the layer is ignored again)", "info");
+    updateStatus(ctx, runtime);
+    return;
+  }
+
+  ctx.ui.notify("pi-provider-proxy: usage: /proxy project [allow | deny | clear]", "error");
 }
 
 function handleStatus(
@@ -360,6 +427,7 @@ function renderOverview(runtime: ProxyRuntime): string {
   lines.push(
     `config: ${shortenPath(paths.global)}${paths.projectLoaded ? ` + ${shortenPath(paths.project)}` : ""}`,
   );
+  lines.push(`project layer: ${describeProjectLayer(runtime)}`);
 
   const providers = [...runtime.knownProviders.keys()].sort((a, b) => a.localeCompare(b));
   if (providers.length === 0) {
@@ -404,6 +472,17 @@ function renderOverview(runtime: ProxyRuntime): string {
 
   lines.push("", `traffic: ${runtime.stats.summary()}`);
   return lines.join("\n");
+}
+
+function describeProjectLayer(runtime: ProxyRuntime): string {
+  const decision = runtime.projectDecision;
+  if (!runtime.projectFileExists && decision === undefined) return "none";
+  if (decision === "deny") return "denied for this directory";
+  if (decision === undefined) {
+    return "found but not enabled — /proxy project allow";
+  }
+  if (!runtime.projectAllowed) return "allowlisted, but the project is untrusted in pi";
+  return runtime.configPaths.projectLoaded ? "loaded" : "allowed (no config file yet)";
 }
 
 function renderProviderDetail(runtime: ProxyRuntime, provider: string): string {

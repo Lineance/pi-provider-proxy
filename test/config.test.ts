@@ -6,7 +6,9 @@ import {
   mergeRawConfig,
   parseConfigLayer,
   proxyUrlFor,
+  redactProxyUrl,
   serializeConfig,
+  serializeRawConfig,
   validateProxyUrl,
   type Config,
 } from "../src/core/config.js";
@@ -127,6 +129,76 @@ describe("proxyUrlFor", () => {
 
   it("falls back to the default proxy", () => {
     expect(proxyUrlFor({ mode: "proxy" }, config)).toBe("http://127.0.0.1:7890");
+  });
+});
+
+describe("redactProxyUrl", () => {
+  it("masks embedded credentials but keeps plain URLs untouched", () => {
+    expect(redactProxyUrl("http://127.0.0.1:7890")).toBe("http://127.0.0.1:7890");
+    expect(redactProxyUrl("http://user:pass@proxy.example:8080")).toBe("http://***:***@proxy.example:8080/");
+    expect(redactProxyUrl("http://user@proxy.example:8080")).toBe("http://***@proxy.example:8080/");
+    expect(redactProxyUrl("https://proxy.example:8443/path")).toBe("https://proxy.example:8443/path");
+  });
+
+  it("falls back to a regex mask for non-URL input", () => {
+    expect(redactProxyUrl("//user:pass@host:1")).toBe("//***@host:1");
+  });
+});
+
+describe("projectAccess parsing", () => {
+  it("honours projectAccess in layers that allow it", () => {
+    const { value, issues } = parseConfigLayer(
+      { projectAccess: { "/work/repo": "allow", "/work/other": "deny", "/bad": "maybe" } },
+      "global",
+      { allowProjectAccess: true },
+    );
+    expect(issues.map((issue) => issue.path)).toEqual(["projectAccess./bad"]);
+    expect(value.projectAccess).toEqual({ "/work/repo": "allow", "/work/other": "deny" });
+  });
+
+  it("rejects projectAccess where it is not allowed (projects cannot self-allow)", () => {
+    const { value, issues } = parseConfigLayer({ projectAccess: { "/work/repo": "allow" } }, "project");
+    expect(value.projectAccess).toBeUndefined();
+    expect(issues[0]?.path).toBe("projectAccess");
+    expect(issues[0]?.message).toMatch(/only honoured in the global layer/);
+  });
+
+  it("rejects rule keys that collide with Object.prototype members", () => {
+    const { value, issues } = parseConfigLayer(
+      { hosts: { constructor: "direct", toString: "proxy", normal: "direct" } },
+      "global",
+    );
+    expect(Object.keys(value.hosts ?? {})).toEqual(["normal"]);
+    expect(issues.map((issue) => issue.path)).toEqual(["hosts.constructor", "hosts.toString"]);
+  });
+
+  it("keeps projectAccess through buildConfig when the global layer allows it", () => {
+    const built = buildConfig([
+      { label: "global", raw: { projectAccess: { "/work/repo": "allow" } }, allowProjectAccess: true },
+    ]);
+    expect(built.issues).toEqual([]);
+    expect(built.config.projectAccess).toEqual({ "/work/repo": "allow" });
+  });
+});
+
+describe("serializeRawConfig", () => {
+  it("writes only the values a layer actually has, sorted", () => {
+    const body = serializeRawConfig({
+      enabled: false,
+      providers: { b: { mode: "direct" }, a: { mode: "proxy", proxy: "http://127.0.0.1:7890" } },
+      hosts: { "z.test": { mode: "direct" }, "a.test": { mode: "direct" } },
+      projectAccess: { "/b": "deny", "/a": "allow" },
+    });
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    expect(Object.keys(parsed)).toEqual(["$schema", "enabled", "providers", "hosts", "projectAccess"]);
+    expect(Object.keys(parsed["providers"] as object)).toEqual(["a", "b"]);
+    expect(Object.keys(parsed["hosts"] as object)).toEqual(["a.test", "z.test"]);
+    expect(Object.keys(parsed["projectAccess"] as object)).toEqual(["/a", "/b"]);
+  });
+
+  it("omits everything for an empty layer except the schema pointer", () => {
+    const body = serializeRawConfig({});
+    expect(JSON.parse(body)).toEqual({ $schema: "https://unpkg.com/pi-provider-proxy/schema.json" });
   });
 });
 

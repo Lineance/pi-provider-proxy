@@ -8,6 +8,7 @@
  * the host of a provider's `baseUrl`.
  */
 import type { Dispatcher, DispatcherHandler, DispatcherRequestOptions, UndiciModule } from "../types.js";
+import { redactProxyUrl } from "./config.js";
 import { debug, warn } from "./log.js";
 import { normalizeHost, type Route } from "./resolve.js";
 import type { ProxyStats } from "./stats.js";
@@ -126,26 +127,22 @@ export function createRouter(options: RouterOptions): RouterHandle {
       }
 
       stats.record(host, route);
-      debug("dispatch", host, route.kind, route.kind === "proxy" ? route.url : route.reason);
+      debug("dispatch", host, route.kind, route.kind === "proxy" ? redactProxyUrl(route.url) : route.reason);
 
+      // Construct the target agent inside the guard: a failed ProxyAgent
+      // construction falls back to inherit. The dispatch call itself stays
+      // outside — re-dispatching after a partial dispatch could hand the same
+      // handler to two dispatchers.
+      let target: Dispatcher;
       try {
-        switch (route.kind) {
-          case "direct":
-            return directAgent().dispatch(request, handler);
-          case "proxy":
-            return proxyAgent(route.url).dispatch(request, handler);
-          case "inherit":
-            return inherit.dispatch(request, handler);
-          default: {
-            const exhaustive: never = route;
-            throw new Error(`unhandled route ${JSON.stringify(exhaustive)}`);
-          }
-        }
+        target =
+          route.kind === "direct" ? directAgent() : route.kind === "proxy" ? proxyAgent(route.url) : inherit;
       } catch (error) {
         stats.recordError();
-        warn(`dispatch to ${route.kind} failed for ${host}, falling back to inherit: ${String(error)}`);
-        return inherit.dispatch(request, handler);
+        warn(`agent for ${route.kind} failed for ${host}, falling back to inherit: ${String(error)}`);
+        target = inherit;
       }
+      return target.dispatch(request, handler);
     }
 
     override close(): Promise<void> {

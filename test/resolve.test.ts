@@ -61,6 +61,24 @@ describe("isLocalHost", () => {
       expect(isLocalHost(host)).toBe(false);
     },
   );
+
+  it("treats IPv4-mapped IPv6 loopback as private", () => {
+    expect(isLocalHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isLocalHost("::ffff:7f00:1")).toBe(true);
+    expect(isLocalHost("::ffff:10.0.0.5")).toBe(true);
+  });
+
+  it("treats IPv4-mapped public addresses and digit-prefixed domains as public", () => {
+    expect(isLocalHost("::ffff:8.8.8.8")).toBe(false);
+    expect(isLocalHost("::ffff:808:808")).toBe(false); // 8.8.8.8 in hex
+    expect(isLocalHost("127.0.0.1.evil.test")).toBe(false);
+    expect(isLocalHost("10.1.2.3.4")).toBe(false);
+    expect(isLocalHost("not-an-ip")).toBe(false);
+  });
+
+  it("still recognises 0.0.0.0", () => {
+    expect(isLocalHost("0.0.0.0")).toBe(true);
+  });
 });
 
 describe("matchesPattern", () => {
@@ -88,6 +106,14 @@ describe("findRuleKey", () => {
 
   it("returns undefined when nothing matches", () => {
     expect(findRuleKey("a.test", { "b.test": { mode: "direct" } })).toBeUndefined();
+  });
+
+  it("does not confuse Object.prototype members with rules", () => {
+    const rules: Record<string, RouteRule> = { "real.test": { mode: "direct" } };
+    expect(findRuleKey("constructor", rules)).toBeUndefined();
+    expect(findRuleKey("toString", rules)).toBeUndefined();
+    expect(findRuleKey("hasOwnProperty", rules)).toBeUndefined();
+    expect(findRuleKey("real.test", rules)).toBe("real.test");
   });
 });
 
@@ -198,6 +224,13 @@ describe("formatting helpers", () => {
     expect(formatRoute({ kind: "inherit", reason: "default" })).toMatch(/inherit/);
     expect(formatRoute({ kind: "proxy", url: PROXY, reason: "x" })).toBe(`proxy ${PROXY}`);
     expect(formatRoute({ kind: "direct", reason: "x" })).toBe("direct");
+  });
+
+  it("never prints proxy credentials", () => {
+    const secret = "http://user:pass@127.0.0.1:7890";
+    expect(describeRule({ mode: "proxy", proxy: secret })).not.toContain("user:pass");
+    expect(describeRule({ mode: "proxy", proxy: secret })).toContain("***@127.0.0.1:7890");
+    expect(formatRoute({ kind: "proxy", url: secret, reason: "x" })).not.toContain("user:pass");
   });
 
   it("explains a host decision", () => {

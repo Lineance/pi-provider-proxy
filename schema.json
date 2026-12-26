@@ -48,6 +48,14 @@
       "type": "boolean",
       "default": false,
       "description": "Also list direct/inherit rules in the footer status line. Off by default: only providers routed through a proxy are advertised."
+    },
+    "projectAccess": {
+      "type": "object",
+      "description": "Which project directories may load their own .pi/pi-provider-proxy.json layer. Keys are absolute project paths; only the global layer's map is honoured, so a project can never allowlist itself.",
+      "additionalProperties": {
+        "enum": ["allow", "deny"]
+      },
+      "default": {}
     }
   },
   "definitions": {

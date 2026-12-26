@@ -5,7 +5,16 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { serializeConfig, type Config, type ConfigIssue, type RouteRule } from "../core/config.js";
+import {
+  buildConfig,
+  serializeRawConfig,
+  type Config,
+  type ConfigIssue,
+  type ConfigLayer,
+  type ProjectAccess,
+  type RawConfig,
+  type RouteRule,
+} from "../core/config.js";
 import { DispatcherInstaller, type InstallState } from "../core/install.js";
 import { debug } from "../core/log.js";
 import { probeProvider, type ProbeResult } from "../core/probe.js";
@@ -13,7 +22,7 @@ import { buildProviderIndex, type ProviderIndex } from "../core/providers.js";
 import { explainRoute, formatRoute, resolveRoute, type ResolveContext, type Route } from "../core/resolve.js";
 import { DEFAULT_AGENT_TUNING, type AgentTuning } from "../core/router.js";
 import { ProxyStats } from "../core/stats.js";
-import { loadConfig, writeConfigFile, type LoadedConfig } from "../core/store.js";
+import { loadConfig, writeConfigFile, canonicalProjectPath, type LoadedConfig } from "../core/store.js";
 
 export type ConfigTarget = "global" | "project";
 
@@ -69,6 +78,35 @@ export class ProxyRuntime {
       project: this.loaded.projectPath,
       projectLoaded: this.loaded.projectLoaded,
     };
+  }
+
+  /** The global config's projectAccess decision for the current directory. */
+  get projectDecision(): ProjectAccess | undefined {
+    return this.loaded.projectDecision;
+  }
+
+  /** True when a `.pi/pi-provider-proxy.json` exists in the project (read or not). */
+  get projectFileExists(): boolean {
+    return this.loaded.projectFileExists;
+  }
+
+  /** True when the project layer may be read and written. */
+  get projectAllowed(): boolean {
+    return this.loaded.projectAllowed;
+  }
+
+  /** One-line user guidance about the project layer, or undefined when all is well. */
+  projectNotice(): string | undefined {
+    if (this.loaded.projectDecision === undefined && this.loaded.projectFileExists) {
+      return (
+        'pi-provider-proxy: found a project proxy config — it is ignored until you run "/proxy project allow". ' +
+        `(${this.loaded.projectPath})`
+      );
+    }
+    if (this.loaded.projectDecision === "allow" && !this.loaded.projectAllowed) {
+      return "pi-provider-proxy: project config is allowlisted but pi considers this project untrusted — trust the project to enable its proxy layer";
+    }
+    return undefined;
   }
 
   get knownProviders(): Map<string, string[]> {
@@ -179,55 +217,96 @@ export class ProxyRuntime {
     });
   }
 
-  setStatusLine(mode: Config["statusLine"], showDirect?: boolean, target: ConfigTarget = "global"): void {
-    this.loaded = {
+  /**
+   * Rewrite exactly one layer: apply the mutation to that layer's own values,
+   * write the file, then rebuild the merged config from the stored layers.
+   * Writes never leak values across layers (the merged config is derived, not
+   * persisted).
+   */
+  private mutateLayer(target: ConfigTarget, mutate: (raw: RawConfig) => void): void {
+    if (target === "project" && !this.loaded.projectAllowed) {
+      throw new Error(
+        this.loaded.projectDecision === "allow"
+          ? "the project is allowlisted but pi considers it untrusted — trust the project before writing its proxy layer"
+          : "the project proxy layer is not enabled — run /proxy project allow first (writes without --project go to the global config)",
+      );
+    }
+    const path = target === "project" ? this.loaded.projectPath : this.loaded.globalPath;
+    const base = target === "project" ? this.loaded.raw.project : this.loaded.raw.global;
+    const raw: RawConfig = { ...(base ?? {}) };
+    mutate(raw);
+    writeConfigFile(path, serializeRawConfig(raw));
+    debug("config saved", path);
+    this.loaded =
+      target === "project"
+        ? this.recomputeLoaded({ ...this.loaded.raw, project: raw })
+        : this.recomputeLoaded({ ...this.loaded.raw, global: raw });
+  }
+
+  /** Rebuild the merged config from per-layer raw values (in-memory only). */
+  private recomputeLoaded(raw: { global: RawConfig; project: RawConfig | undefined }): LoadedConfig {
+    const layers: ConfigLayer[] = [];
+    if (Object.keys(raw.global).length > 0) {
+      layers.push({ label: this.loaded.globalPath, raw: raw.global, allowProjectAccess: true });
+    }
+    if (raw.project !== undefined && Object.keys(raw.project).length > 0) {
+      layers.push({ label: this.loaded.projectPath, raw: raw.project });
+    }
+    const built = buildConfig(layers);
+    return {
       ...this.loaded,
-      config: {
-        ...this.loaded.config,
-        statusLine: mode,
-        ...(showDirect === undefined ? {} : { statusLineShowDirect: showDirect }),
-      },
+      config: built.config,
+      issues: [...this.loaded.readIssues, ...built.issues],
+      layers: built.layers,
+      raw,
     };
-    this.persist(target);
+  }
+
+  setStatusLine(mode: Config["statusLine"], showDirect?: boolean, target: ConfigTarget = "global"): void {
+    this.mutateLayer(target, (raw) => {
+      raw.statusLine = mode;
+      if (showDirect !== undefined) raw.statusLineShowDirect = showDirect;
+    });
   }
 
   setEnabled(enabled: boolean, target: ConfigTarget = "global"): void {
-    this.loaded = { ...this.loaded, config: { ...this.loaded.config, enabled } };
-    this.persist(target);
+    this.mutateLayer(target, (raw) => {
+      raw.enabled = enabled;
+    });
   }
 
   setDefaultRule(rule: RouteRule, target: ConfigTarget = "global"): void {
-    this.loaded = { ...this.loaded, config: { ...this.loaded.config, default: rule } };
-    this.persist(target);
+    this.mutateLayer(target, (raw) => {
+      raw.default = rule;
+    });
   }
 
   setProviderRule(provider: string, rule: RouteRule | undefined, target: ConfigTarget = "global"): void {
-    const providers =
-      rule === undefined
-        ? withoutKey(this.loaded.config.providers, provider)
-        : { ...this.loaded.config.providers, [provider]: rule };
-    this.loaded = { ...this.loaded, config: { ...this.loaded.config, providers } };
-    this.persist(target);
+    this.mutateLayer(target, (raw) => {
+      raw.providers =
+        rule === undefined ? withoutKey(raw.providers, provider) : { ...raw.providers, [provider]: rule };
+    });
   }
 
   setHostRule(host: string, rule: RouteRule | undefined, target: ConfigTarget = "global"): void {
-    const hosts =
-      rule === undefined
-        ? withoutKey(this.loaded.config.hosts, host)
-        : { ...this.loaded.config.hosts, [host]: rule };
-    this.loaded = { ...this.loaded, config: { ...this.loaded.config, hosts } };
-    this.persist(target);
+    this.mutateLayer(target, (raw) => {
+      raw.hosts = rule === undefined ? withoutKey(raw.hosts, host) : { ...raw.hosts, [host]: rule };
+    });
   }
 
-  private persist(target: ConfigTarget): void {
-    const path = target === "project" ? this.loaded.projectPath : this.loaded.globalPath;
-    writeConfigFile(path, serializeConfig(this.loaded.config));
-    debug("config saved", path);
+  /**
+   * Record whether a project directory may load its own layer. Always written
+   * to the GLOBAL config: a project must never be able to allowlist itself.
+   */
+  setProjectAccess(cwd: string, decision: ProjectAccess | undefined): void {
+    this.mutateLayer("global", (raw) => {
+      const key = canonicalProjectPath(cwd);
+      raw.projectAccess =
+        decision === undefined
+          ? withoutKey(raw.projectAccess, key)
+          : { ...raw.projectAccess, [key]: decision };
+    });
   }
-}
-
-function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
-  return Object.fromEntries(Object.entries(record).filter(([entryKey]) => entryKey !== key));
 }
 
 function readTimeout(settings: Record<string, unknown>): number | undefined {
@@ -255,4 +334,8 @@ function safeIsProjectTrusted(ctx: ExtensionContext): boolean {
   } catch {
     return false;
   }
+}
+
+function withoutKey<T>(record: Record<string, T> | undefined, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record ?? {}).filter(([entryKey]) => entryKey !== key));
 }

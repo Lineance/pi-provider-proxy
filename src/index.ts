@@ -30,6 +30,8 @@ export default function piProviderProxy(api: ExtensionAPI): void {
     await runtime.refresh(ctx);
     setStatus(ctx);
     reportConfigIssues(runtime, ctx);
+    const projectNotice = runtime.projectNotice();
+    if (projectNotice !== undefined) ctx.ui.notify(projectNotice, "warning");
     debug("session_start", runtime.installState().status);
   });
 

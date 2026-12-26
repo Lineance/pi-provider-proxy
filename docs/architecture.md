@@ -99,6 +99,18 @@ default → rule
 on every refresh, so a new provider or a changed `baseUrl` is picked up without restarting. When two
 providers claim one host, the ambiguity is reported in `/proxy` instead of being resolved silently.
 
+### Configuration layers and trust
+
+The global layer (`~/.pi/agent/pi-provider-proxy.json`) is always read. The project layer
+(`<cwd>/.pi/pi-provider-proxy.json`) is **opt-in per directory**: `loadConfig()` loads it only when
+the global config's `projectAccess` map allows the directory _and_ pi considers the project
+trusted. The gate lives in the extension because pi's trust prompt only engages for declared
+trust-requiring resources (`settings.json`, `mcp.json`, extensions, …) — a repository that merely
+ships this extension's config file would otherwise be trusted by default and could silently
+redirect AI traffic through an attacker's proxy. `projectAccess` is honoured only in the global
+layer, so a project can never allowlist itself, and each layer's raw values are kept apart so
+writes to one layer never materialise the other's rules.
+
 ### Agent lifecycle
 
 Agents are created lazily and cached per route key (`direct`, `proxy:<url>`), with options derived

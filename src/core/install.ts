@@ -87,14 +87,20 @@ export class DispatcherInstaller {
           await this.handle.close().catch(() => undefined);
           this.options.onReinstalled?.();
         }
-        if (this.previous === undefined || !isProviderProxyRouter(this.previous)) {
+        // Adopt whatever non-ours dispatcher is active now as the inherit
+        // target. pi re-installs its dispatcher after settings changes; keeping
+        // the first capture forever would route `inherit` through a stale
+        // dispatcher with outdated proxy settings.
+        let inheritTarget = this.previous ?? current;
+        if (!isProviderProxyRouter(current)) {
+          inheritTarget = current;
           this.previous = current;
         }
 
         this.handle = createRouter({
           undici: module,
           resolveRoute: (host: string) => this.options.resolveRoute(host),
-          inherit: this.previous,
+          inherit: inheritTarget,
           stats: this.options.stats,
           tuning: this.options.tuning,
         });

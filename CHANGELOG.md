@@ -3,6 +3,52 @@
 All notable changes to this project are documented here. pi reads this file and shows entries newer
 than the installed version after an update, so keep headings in `## [version]` form.
 
+## [0.2.0] - 2026-11-23
+
+Security and correctness hardening from a full implementation audit.
+
+### Security
+
+- **The project layer is now opt-in per directory.** It loads only after `/proxy project allow`
+  records the directory in the global config's `projectAccess` map *and* pi considers the project
+  trusted. Previously the layer loaded for any trusted project — and pi's trust prompt never
+  engages for a repository that only ships `.pi/pi-provider-proxy.json` (it is not a
+  trust-requiring resource), so a cloned repo could redirect AI traffic through an attacker proxy
+  without any prompt. A project also can no longer grant itself access: `projectAccess` is only
+  honoured in the global layer, and startup config loads no longer read the project layer at all
+  before trust is known.
+- Proxy URLs that embed credentials (`http://user:pass@proxy:8080`) are masked (`***`) everywhere
+  they are displayed or logged: `/proxy` output, the status-line preview, route explanations,
+  recorded stats and `PI_PROVIDER_PROXY_DEBUG` stderr lines.
+- Config files are written owner-only (`0600` on Unix) since proxy URLs may carry credentials.
+
+### Fixed
+
+- Writing a rule no longer serialises the *merged* config into the target layer. Each layer's own
+  values are kept apart and written back as-is, so a global write can no longer duplicate
+  project-only rules into the global file (and vice versa).
+- `inherit` now re-targets pi's **current** dispatcher. When pi replaces its dispatcher (e.g. after
+  an `httpProxy` settings change), `inherit` used to keep routing through the stale dispatcher with
+  outdated proxy settings until restart.
+- Comments/trailing-comma stripping no longer corrupts string values containing `", }"` or `", ]"`.
+- Host/provider rule maps reject keys colliding with `Object.prototype` members (`constructor`,
+  `toString`, …) with a clear config issue instead of resolving to inherited values; lookups use
+  own-property checks.
+- The loopback guard now parses full dotted-quad IPv4 (no more false "private" for public hosts
+  that merely start with digits) and recognises IPv4-mapped IPv6 (`::ffff:127.0.0.1`).
+- Agent-construction failures fall back to `inherit` without re-dispatching the same handler
+  twice (the dispatch call itself is no longer inside the fallback guard).
+- `/proxy project` (new) plus a one-time warning when an unenabled project config is found.
+- Footer token for default-port proxies renders `p:443` instead of gluing the hostname to the
+  prefix; `hosts` entries are sorted in written configs like `providers` already were.
+
+### Changed
+
+- Writing the project layer without the allowlist is refused with an actionable error instead of
+  silently creating the file.
+- Undici resolution unchanged; `undici` remains a runtime dependency for the standalone-Binary
+  fallback (see 0.1.2).
+
 ## [0.1.2] - 2026-11-22
 
 Fixes proxy routing on pi 1.6.0, which ships as a standalone Bun binary.

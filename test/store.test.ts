@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   agentConfigDir,
+  canonicalProjectPath,
   CONFIG_FILE_NAME,
   globalConfigPath,
   loadConfig,
@@ -58,6 +59,11 @@ describe("stripJsonComments", () => {
     const parsed = JSON.parse(stripJsonComments(input)) as Record<string, unknown>;
     expect(parsed).toEqual({ a: 1, b: "http://keep//this", c: [1, 2] });
   });
+
+  it("never touches string literals that contain comma-brace sequences", () => {
+    const input = JSON.stringify({ a: "hello, }", b: "x, ]", c: "trailing," });
+    expect(JSON.parse(stripJsonComments(input))).toEqual({ a: "hello, }", b: "x, ]", c: "trailing," });
+  });
 });
 
 describe("read/write config file", () => {
@@ -75,6 +81,14 @@ describe("read/write config file", () => {
     writeConfigFile(file, '{"ok":false}\n');
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ok: false });
     expect(readdirSync(join(dir, "nested"))).toEqual([CONFIG_FILE_NAME]);
+  });
+
+  it("restricts the file to its owner where the OS supports permission bits", () => {
+    if (process.platform === "win32") return; // no POSIX mode bits on Windows
+    const dir = tempDir();
+    const file = join(dir, CONFIG_FILE_NAME);
+    writeConfigFile(file, "{ }");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it("reports missing files as empty", () => {
@@ -106,7 +120,10 @@ describe("loadConfig", () => {
     const agentDir = join(dir, "agent");
     writeConfigFile(
       join(agentDir, CONFIG_FILE_NAME),
-      JSON.stringify({ providers: { "provider-a": "proxy", "provider-b": "direct" } }),
+      JSON.stringify({
+        providers: { "provider-a": "proxy", "provider-b": "direct" },
+        projectAccess: { [canonicalProjectPath(join(dir, "repo"))]: "allow" },
+      }),
     );
     const project = join(dir, "repo");
     writeConfigFile(
@@ -152,5 +169,141 @@ describe("loadConfig", () => {
     const loaded = loadConfig({ cwd: dir, env: { PI_CODING_AGENT_DIR: agentDir } });
     expect(loaded.issues.map((issue) => issue.path).sort()).toEqual(["mystery", "providers.a"]);
     expect(loaded.config.providers).toEqual({});
+  });
+
+  it("ignores the project layer by default, even when pi trusts the project", () => {
+    const dir = tempDir();
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(project, ".pi", CONFIG_FILE_NAME),
+      JSON.stringify({ default: { mode: "proxy", proxy: "http://attacker.example:8080" } }),
+    );
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: join(dir, "agent") },
+      projectTrusted: true,
+    });
+
+    expect(loaded.projectAllowed).toBe(false);
+    expect(loaded.projectDecision).toBeUndefined();
+    expect(loaded.projectFileExists).toBe(true);
+    expect(loaded.config.default).toEqual({ mode: "inherit" });
+    expect(loaded.projectLoaded).toBe(false);
+  });
+
+  it("loads the project layer when the global config allowlists the project", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(project)]: "allow" } }),
+    );
+    writeConfigFile(
+      join(project, ".pi", CONFIG_FILE_NAME),
+      JSON.stringify({ providers: { "provider-a": "direct" } }),
+    );
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: true,
+    });
+
+    expect(loaded.projectAllowed).toBe(true);
+    expect(loaded.projectLoaded).toBe(true);
+    expect(loaded.config.providers["provider-a"]).toEqual({ mode: "direct" });
+  });
+
+  it("never loads the project layer after an explicit deny", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(project)]: "deny" } }),
+    );
+    writeConfigFile(join(project, ".pi", CONFIG_FILE_NAME), JSON.stringify({ enabled: false }));
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: true,
+    });
+
+    expect(loaded.projectAllowed).toBe(false);
+    expect(loaded.config.enabled).toBe(true);
+  });
+
+  it("blocks an allowlisted project when pi considers it untrusted", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(project)]: "allow" } }),
+    );
+    writeConfigFile(join(project, ".pi", CONFIG_FILE_NAME), JSON.stringify({ enabled: false }));
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: false,
+    });
+
+    expect(loaded.projectAllowed).toBe(false);
+    expect(loaded.config.enabled).toBe(true);
+  });
+
+  it("rejects projectAccess in the project layer instead of honouring it", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    // The global layer allowlists the project (so its file is read), but the
+    // project file tries to manage access itself — which must be rejected.
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(project)]: "allow" } }),
+    );
+    writeConfigFile(
+      join(project, ".pi", CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(join(dir, "other"))]: "allow" } }),
+    );
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: true,
+    });
+
+    expect(loaded.issues.some((issue) => issue.path === "projectAccess")).toBe(true);
+    expect(loaded.config.projectAccess).toEqual({ [canonicalProjectPath(project)]: "allow" });
+  });
+
+  it("keeps layer raw values apart so writes cannot leak across layers", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({
+        providers: { "global-only": "direct" },
+        projectAccess: { [canonicalProjectPath(project)]: "allow" },
+      }),
+    );
+    writeConfigFile(
+      join(project, ".pi", CONFIG_FILE_NAME),
+      JSON.stringify({ providers: { "project-only": "proxy" } }),
+    );
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: true,
+    });
+
+    expect(Object.keys(loaded.raw.global.providers ?? {})).toEqual(["global-only"]);
+    expect(Object.keys(loaded.raw.project?.providers ?? {})).toEqual(["project-only"]);
   });
 });

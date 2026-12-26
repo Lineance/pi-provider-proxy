@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -109,5 +109,27 @@ describe("extension entry point", () => {
 
     await fire(fake.handlers, "session_start", ctx);
     expect(ui.statuses.get("provider-proxy")).toBeUndefined();
+  });
+
+  it("warns when an unenabled project config is present", async () => {
+    const projectCwd = mkdtempSync(join(tmpdir(), "ppp-index-proj-"));
+    try {
+      mkdirSync(join(projectCwd, ".pi"), { recursive: true });
+      writeFileSync(
+        join(projectCwd, ".pi", "pi-provider-proxy.json"),
+        JSON.stringify({ default: { mode: "proxy", proxy: "http://127.0.0.1:7890" } }),
+      );
+
+      const fake = createFakeApi();
+      piProviderProxy(fake.api);
+      const { ctx, ui } = createFakeContext({ models: MODELS, cwd: projectCwd });
+
+      await fire(fake.handlers, "session_start", ctx);
+      const notice = ui.notifications.at(-1);
+      expect(notice?.type).toBe("warning");
+      expect(notice?.message).toContain("/proxy project allow");
+    } finally {
+      rmSync(projectCwd, { recursive: true, force: true });
+    }
   });
 });

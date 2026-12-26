@@ -4,7 +4,7 @@
  * Everything here is synchronous and side-effect free so the whole rule matrix
  * is unit testable without a network or a pi process.
  */
-import { proxyUrlFor, type Config, type RouteRule } from "./config.js";
+import { proxyUrlFor, redactProxyUrl, type Config, type RouteRule } from "./config.js";
 
 export type Route =
   | { kind: "direct"; reason: string }
@@ -17,16 +17,38 @@ export interface ResolveContext {
   hostToProviders: ReadonlyMap<string, readonly string[]>;
 }
 
-const IPV4_PRIVATE_PATTERNS: readonly RegExp[] = [
-  /^127\./, // loopback
-  /^10\./, // RFC1918
-  /^192\.168\./, // RFC1918
-  /^169\.254\./, // link-local
-  /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // CGNAT / Tailscale 100.64.0.0/10
-  /^0\.0\.0\.0$/,
-];
+const IPV4_DOTTED = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-const IPV4_172_PRIVATE = /^172\.(\d{1,3})\./;
+/** True for a canonical dotted-quad IPv4 in loopback / private / link-local space. */
+function isPrivateIpv4(host: string): boolean {
+  const match = IPV4_DOTTED.exec(host);
+  if (match === null) return false;
+  const octets = [match[1], match[2], match[3], match[4]].map((octet) => Number.parseInt(octet ?? "", 10));
+  if (octets.some((octet) => !Number.isFinite(octet) || octet > 255)) return false;
+  const first = octets[0] ?? 256;
+  const second = octets[1] ?? 256;
+  if (first === 0) return true; // "this network", includes 0.0.0.0
+  if (first === 10) return true; // RFC1918
+  if (first === 127) return true; // loopback
+  if (first === 169 && second === 254) return true; // link-local
+  if (first === 172 && second >= 16 && second <= 31) return true; // RFC1918
+  if (first === 192 && second === 168) return true; // RFC1918
+  if (first === 100 && second >= 64 && second <= 127) return true; // CGNAT / Tailscale 100.64.0.0/10
+  return false;
+}
+
+/** IPv4 inside an IPv4-mapped IPv6 address (`::ffff:…`), if the host is one. */
+function mappedIpv4(host: string): string | undefined {
+  if (!host.startsWith("::ffff:")) return undefined;
+  const rest = host.slice("::ffff:".length);
+  if (IPV4_DOTTED.test(rest)) return rest;
+  const groups = rest.split(":");
+  if (groups.length !== 2) return undefined;
+  const high = Number.parseInt(groups[0] ?? "", 16);
+  const low = Number.parseInt(groups[1] ?? "", 16);
+  if (!Number.isFinite(high) || !Number.isFinite(low) || high > 0xffff || low > 0xffff) return undefined;
+  return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+}
 
 /** Lowercase, drop brackets, drop a single trailing dot. */
 export function normalizeHost(host: string): string {
@@ -45,16 +67,12 @@ export function isLocalHost(host: string): boolean {
   if (normalized === "localhost" || normalized.endsWith(".localhost")) return true;
   if (normalized === "::1" || normalized === "::" || normalized.startsWith("fe80:")) return true;
   if (/^f[cd][0-9a-f]{2}:/.test(normalized)) return true; // fc00::/7 unique-local
-  for (const pattern of IPV4_PRIVATE_PATTERNS) {
-    if (pattern.test(normalized)) return true;
-  }
-  const match172 = IPV4_172_PRIVATE.exec(normalized);
-  if (match172?.[1] !== undefined) {
-    const second = Number.parseInt(match172[1], 10);
-    if (second >= 16 && second <= 31) return true;
-  }
+  const mapped = mappedIpv4(normalized);
+  if (mapped !== undefined) return isPrivateIpv4(mapped);
   if (normalized.endsWith(".local") || normalized.endsWith(".internal")) return true;
-  return false;
+  // Full dotted-quad only: a public hostname that merely starts with digits
+  // must not match just because it looks like a private address.
+  return isPrivateIpv4(normalized);
 }
 
 /**
@@ -76,7 +94,9 @@ export function matchesPattern(host: string, pattern: string): boolean {
 /** Find the most specific matching key in a rule map. */
 export function findRuleKey(host: string, rules: Record<string, RouteRule>): string | undefined {
   const normalized = normalizeHost(host);
-  if (rules[normalized] !== undefined) return normalized;
+  // hasOwn keeps inherited Object.prototype members (constructor, toString, …)
+  // from masquerading as rules.
+  if (Object.hasOwn(rules, normalized)) return normalized;
 
   let bestKey: string | undefined;
   for (const key of Object.keys(rules)) {
@@ -138,6 +158,7 @@ export function resolveRoute(host: string, context: ResolveContext): Route {
   // A host can belong to several providers (several APIs behind one gateway).
   // The first claimant with an explicit rule wins; otherwise the default applies.
   for (const provider of providersForHost(normalized, context)) {
+    if (!Object.hasOwn(config.providers, provider)) continue;
     const rule = config.providers[provider];
     if (rule) return routeFromRule(rule, config, `providers[${provider}]`);
   }
@@ -176,7 +197,7 @@ export function explainRoute(host: string, context: ResolveContext): string[] {
 }
 
 export function describeRule(rule: RouteRule): string {
-  return rule.proxy === undefined ? rule.mode : `${rule.mode} via ${rule.proxy}`;
+  return rule.proxy === undefined ? rule.mode : `${rule.mode} via ${redactProxyUrl(rule.proxy)}`;
 }
 
 export function formatRoute(route: Route): string {
@@ -184,7 +205,7 @@ export function formatRoute(route: Route): string {
     case "direct":
       return "direct";
     case "proxy":
-      return `proxy ${route.url}`;
+      return `proxy ${redactProxyUrl(route.url)}`;
     case "inherit":
       return "inherit (pi global settings)";
     default: {
