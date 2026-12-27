@@ -12,31 +12,45 @@ import { join } from "node:path";
 const MAX_TARBALL_BYTES = 200 * 1024;
 const MAX_FILES = 90;
 
+const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+
 function fail(message) {
   process.stderr.write(`${message}\n`);
   process.exit(1);
 }
 
+/** Parse the JSON document out of npm's output, tolerating leading noise. */
+function parseJsonOutput(output) {
+  try {
+    return JSON.parse(output);
+  } catch {
+    const starts = [output.indexOf("{"), output.indexOf("[")].filter((index) => index >= 0);
+    const end = Math.max(output.lastIndexOf("}"), output.lastIndexOf("]"));
+    if (starts.length === 0 || end === -1) return undefined;
+    try {
+      return JSON.parse(output.slice(Math.min(...starts), end + 1));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 function packReport() {
   const npmCli = process.env["npm_execpath"];
-  // --ignore-scripts keeps the `prepare` script (husky) from printing into the
-  // JSON stream — newer npm emits its output on stdout, which breaks parsing.
+  // --ignore-scripts keeps the `prepare` script from running during pack.
   const args = ["pack", "--dry-run", "--json", "--ignore-scripts"];
   const output = npmCli
     ? execFileSync(process.execPath, [npmCli, ...args], { encoding: "utf8" })
     : execFileSync("npm", args, { encoding: "utf8", shell: process.platform === "win32" });
 
-  const start = output.indexOf("[");
-  const end = output.lastIndexOf("]");
-  if (start === -1 || end === -1) fail(`unexpected npm pack output: ${output.slice(0, 400)}`);
-
-  let report;
-  try {
-    [report] = JSON.parse(output.slice(start, end + 1));
-  } catch (error) {
-    fail(`unexpected npm pack output (cannot parse): ${String(error)}\n${output.slice(0, 400)}`);
+  const parsed = parseJsonOutput(output);
+  if (parsed === undefined) fail(`unexpected npm pack output (cannot parse): ${output.slice(0, 400)}`);
+  // npm < 11.7 wraps the report in an array; newer npm returns an object keyed
+  // by package name. Accept both shapes.
+  const report = Array.isArray(parsed) ? parsed[0] : (parsed?.[manifest.name] ?? Object.values(parsed)[0]);
+  if (report === undefined || typeof report !== "object") {
+    fail(`unexpected npm pack output (no report): ${output.slice(0, 400)}`);
   }
-  if (report === undefined) fail("npm pack --dry-run produced no report");
   return report;
 }
 
@@ -63,7 +77,6 @@ for (const required of [
   if (!files.includes(required)) fail(`${required} is missing from the tarball — run npm run build first`);
 }
 
-const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 // One runtime dependency is expected: `undici`, loaded only when pi's own copy
 // cannot be reached (pi 1.6+ standalone binary). Anything else is a mistake.
 const runtimeDependencies = Object.keys(manifest.dependencies ?? {});
