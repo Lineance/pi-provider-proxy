@@ -3,24 +3,32 @@
 All notable changes to this project are documented here. pi reads this file and shows entries newer
 than the installed version after an update, so keep headings in `## [version]` form.
 
-## [0.2.0] - 2026-12-26
+## [0.2.0] - 2026-12-27
 
-Security and correctness hardening from a full implementation audit.
+Security and correctness hardening from two full implementation audits.
 
 ### Security
 
 - **The project layer is now opt-in per directory.** It loads only after `/proxy project allow`
-  records the directory in the global config's `projectAccess` map *and* pi considers the project
-  trusted. Previously the layer loaded for any trusted project — and pi's trust prompt never
-  engages for a repository that only ships `.pi/pi-provider-proxy.json` (it is not a
-  trust-requiring resource), so a cloned repo could redirect AI traffic through an attacker proxy
-  without any prompt. A project also can no longer grant itself access: `projectAccess` is only
-  honoured in the global layer, and startup config loads no longer read the project layer at all
-  before trust is known.
+  records the directory in the global config's `projectAccess` map and pi trusts the project
+  (trust not yet determined is treated as untrusted). Previously the layer loaded for any trusted
+  project — and pi's trust prompt never engages for a repository that only ships
+  `.pi/pi-provider-proxy.json` (it is not a trust-requiring resource), so a cloned repo could
+  redirect AI traffic through an attacker proxy without any prompt. A project also can no longer
+  grant itself access: `projectAccess` is only honoured in the global layer, and config loads with
+  unknown trust never read the project layer.
 - Proxy URLs that embed credentials (`http://user:pass@proxy:8080`) are masked (`***`) everywhere
   they are displayed or logged: `/proxy` output, the status-line preview, route explanations,
-  recorded stats and `PI_PROVIDER_PROXY_DEBUG` stderr lines.
-- Config files are written owner-only (`0600` on Unix) since proxy URLs may carry credentials.
+  validation errors, recorded stats and `PI_PROVIDER_PROXY_DEBUG` stderr lines.
+- Config files are written owner-only (`0600` on Unix) from the moment they hit disk, since proxy
+  URLs may carry credentials.
+- Writing a config layer refuses when the file changed on disk since it was loaded (another pi
+  session or an external edit), when it was deleted, or when it can no longer be parsed — instead
+  of silently overwriting the difference (or a broken file) with a stale snapshot. Run
+  `/proxy reload` to pick up the current file and repeat the command.
+- Resolving the packaged fallback undici copy no longer has global side effects: the import's
+  auto-install of a default dispatcher is undone, so loading the fallback never disturbs a
+  dispatcher another undici generation already installed.
 
 ### Fixed
 
@@ -38,6 +46,14 @@ Security and correctness hardening from a full implementation audit.
   that merely start with digits) and recognises IPv4-mapped IPv6 (`::ffff:127.0.0.1`).
 - Agent-construction failures fall back to `inherit` without re-dispatching the same handler
   twice (the dispatch call itself is no longer inside the fallback guard).
+- `/proxy why` and the provider overview apply the same own-property guard as routing, so a
+  provider id colliding with `Object.prototype` members renders `(none)` instead of `undefined`.
+- Clearing a project layer's last rule updates `projectLoaded` immediately, so `/proxy project`
+  and the overview no longer claim the layer is loaded when its file is empty.
+- The `affectsPi` install diagnostic now reports whether a dispatcher was already installed before
+  this extension resolved undici (it was previously always true after a successful install).
+- GitHub Actions are pinned by commit SHA (with Dependabot keeping them current), so a hijacked
+  major tag cannot change what CI runs.
 - `/proxy project` (new) plus a one-time warning when an unenabled project config is found.
 - Footer token for default-port proxies renders `p:443` instead of gluing the hostname to the
   prefix; `hosts` entries are sorted in written configs like `providers` already were.

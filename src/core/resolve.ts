@@ -185,7 +185,10 @@ export function explainRoute(host: string, context: ResolveContext): string[] {
     `default: ${describeRule(context.config.default)}`,
   ];
   for (const provider of providers) {
-    const rule = context.config.providers[provider];
+    // Same own-property guard as resolveRoute: prototype members are not rules.
+    const rule = Object.hasOwn(context.config.providers, provider)
+      ? context.config.providers[provider]
+      : undefined;
     lines.push(`provider rule [${provider}]: ${rule ? describeRule(rule) : "(none)"}`);
   }
   if (route.kind === "inherit") {

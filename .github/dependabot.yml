@@ -1,0 +1,17 @@
+# Keep the pinned GitHub Actions up to date (workflows reference them by SHA).
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      dev-minor-and-patches:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"

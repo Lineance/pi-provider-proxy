@@ -7,6 +7,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import {
   buildConfig,
+  canonicalJson,
+  parseConfigLayer,
   serializeRawConfig,
   type Config,
   type ConfigIssue,
@@ -22,7 +24,13 @@ import { buildProviderIndex, type ProviderIndex } from "../core/providers.js";
 import { explainRoute, formatRoute, resolveRoute, type ResolveContext, type Route } from "../core/resolve.js";
 import { DEFAULT_AGENT_TUNING, type AgentTuning } from "../core/router.js";
 import { ProxyStats } from "../core/stats.js";
-import { loadConfig, writeConfigFile, canonicalProjectPath, type LoadedConfig } from "../core/store.js";
+import {
+  loadConfig,
+  readConfigFile,
+  writeConfigFile,
+  canonicalProjectPath,
+  type LoadedConfig,
+} from "../core/store.js";
 
 export type ConfigTarget = "global" | "project";
 
@@ -231,6 +239,7 @@ export class ProxyRuntime {
           : "the project proxy layer is not enabled — run /proxy project allow first (writes without --project go to the global config)",
       );
     }
+    this.assertLayerUnchanged(target);
     const path = target === "project" ? this.loaded.projectPath : this.loaded.globalPath;
     const base = target === "project" ? this.loaded.raw.project : this.loaded.raw.global;
     const raw: RawConfig = { ...(base ?? {}) };
@@ -241,6 +250,31 @@ export class ProxyRuntime {
       target === "project"
         ? this.recomputeLoaded({ ...this.loaded.raw, project: raw })
         : this.recomputeLoaded({ ...this.loaded.raw, global: raw });
+  }
+
+  /**
+   * Refuse the write when the layer on disk no longer matches what we loaded,
+   * so an external edit (or another pi session) is never silently lost. The
+   * comparison is key-order-insensitive; the fix is always the same: run
+   * `/proxy reload` and repeat the command.
+   */
+  private assertLayerUnchanged(target: ConfigTarget): void {
+    const path = target === "project" ? this.loaded.projectPath : this.loaded.globalPath;
+    const snapshot = target === "project" ? this.loaded.raw.project : this.loaded.raw.global;
+    const file = readConfigFile(path);
+    if (file.error !== undefined) {
+      throw new Error(`cannot update ${path}: ${file.error} — fix the file or run /proxy reload`);
+    }
+    if (file.raw === undefined) {
+      if (snapshot !== undefined && Object.keys(snapshot).length > 0) {
+        throw new Error(`${path} was deleted since it was loaded — run /proxy reload before writing`);
+      }
+      return;
+    }
+    const disk = parseConfigLayer(file.raw, path, { allowProjectAccess: target === "global" });
+    if (canonicalJson(disk.value) !== canonicalJson(snapshot ?? {})) {
+      throw new Error(`${path} changed on disk since it was loaded — run /proxy reload, then retry`);
+    }
   }
 
   /** Rebuild the merged config from per-layer raw values (in-memory only). */
@@ -258,6 +292,7 @@ export class ProxyRuntime {
       config: built.config,
       issues: [...this.loaded.readIssues, ...built.issues],
       layers: built.layers,
+      projectLoaded: built.layers.includes(this.loaded.projectPath),
       raw,
     };
   }

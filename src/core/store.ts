@@ -39,10 +39,12 @@ export function projectConfigPath(cwd: string): string {
 /**
  * Canonical key for a project directory, used by the `projectAccess` map.
  * Case-folded on Windows so `C:\Code` and `c:\code` land on the same entry.
+ * Only lexical resolution: symlink/junction/subst variants do not match and
+ * stay fail-closed (the layer simply does not load).
  */
-export function canonicalProjectPath(cwd: string): string {
+export function canonicalProjectPath(cwd: string, platform: string = process.platform): string {
   const resolved = resolve(cwd);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 export interface ReadFileResult {
@@ -167,10 +169,10 @@ function removeTrailingCommas(input: string): string {
 export function writeConfigFile(path: string, body: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${String(process.pid)}.${String(Date.now())}.tmp`;
-  writeFileSync(temp, body, "utf8");
+  writeFileSync(temp, body, { encoding: "utf8", mode: 0o600 });
   try {
-    // Proxy URLs may carry credentials; keep the file private where the OS
-    // supports permission bits (a no-op on Windows ACLs).
+    // Belt and braces: mode can be ignored by exotic filesystems, and proxy
+    // URLs may carry credentials.
     chmodSync(temp, 0o600);
   } catch {
     // Filesystems without chmod: keep going rather than fail the write.
@@ -186,8 +188,13 @@ export function writeConfigFile(path: string, body: string): void {
 export interface LoadConfigOptions {
   cwd: string;
   env?: Record<string, string | undefined> | undefined;
-  /** pi's trust decision for the project; `undefined`/`false` blocks the layer. */
+  /**
+   * pi's trust decision for the project. Only `true` allows the layer; the
+   * default (`undefined`, trust not yet determined) and `false` both block it.
+   */
   projectTrusted?: boolean | undefined;
+  /** Platform used for `projectAccess` key canonicalization; injectable for tests. */
+  platform?: string | undefined;
 }
 
 export interface LoadedConfig {
@@ -216,9 +223,10 @@ export interface LoadedConfig {
  * Read both layers and produce the effective config. Never throws.
  *
  * The project layer is **opt-in per directory**: it loads only when the global
- * config allowlists the directory under `projectAccess` *and* pi considers the
- * project trusted. pi's trust prompt never engages for this file alone (it is
- * not a trust-requiring resource), so without the explicit allowlist a cloned
+ * config allowlists the directory under `projectAccess` *and* pi trusts the
+ * project (`projectTrusted === true`; trust unknown is treated as untrusted).
+ * pi's trust prompt never engages for this file alone (it is not a
+ * trust-requiring resource), so without the explicit allowlist a cloned
  * repository could otherwise redirect traffic just by shipping the file.
  */
 export function loadConfig(options: LoadConfigOptions): LoadedConfig {
@@ -243,8 +251,9 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfig {
     }
   }
 
-  const decision = globalRaw.projectAccess?.[canonicalProjectPath(options.cwd)];
-  const projectAllowed = decision === "allow" && options.projectTrusted !== false;
+  const platform = options.platform ?? process.platform;
+  const decision = globalRaw.projectAccess?.[canonicalProjectPath(options.cwd, platform)];
+  const projectAllowed = decision === "allow" && options.projectTrusted === true;
 
   const projectFile = projectAllowed ? readConfigFile(projectPath) : {};
   const projectFileExists =
@@ -274,7 +283,7 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfig {
     layers: built.layers,
     globalPath,
     projectPath,
-    projectLoaded: projectRaw !== undefined,
+    projectLoaded: built.layers.includes(projectPath),
     projectAllowed,
     projectDecision: decision,
     projectFileExists,

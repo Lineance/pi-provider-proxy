@@ -28,3 +28,30 @@ export function peekGlobalDispatcher(): unknown {
   const slots = globalThis as unknown as Record<symbol, unknown>;
   return slots[GLOBAL_DISPATCHER_SYMBOL] ?? slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL];
 }
+
+export interface GlobalDispatcherSlots {
+  current: unknown;
+  legacy: unknown;
+}
+
+/** Snapshot both dispatcher slots without touching them. */
+export function readGlobalDispatcherSlots(): GlobalDispatcherSlots {
+  const slots = globalThis as unknown as Record<symbol, unknown>;
+  return {
+    current: slots[GLOBAL_DISPATCHER_SYMBOL],
+    legacy: slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL],
+  };
+}
+
+/**
+ * Write both dispatcher slots back directly, bypassing every undici copy's
+ * set/get API. Used to undo module-load side effects: importing a fresh
+ * undici copy auto-fills an empty current slot with a default Agent and
+ * mirrors a compatibility wrapper into the legacy slot, which would
+ * otherwise clobber a dispatcher another generation already installed.
+ */
+export function restoreGlobalDispatcherSlots(slots: GlobalDispatcherSlots): void {
+  const targets = globalThis as unknown as Record<symbol, unknown>;
+  targets[GLOBAL_DISPATCHER_SYMBOL] = slots.current;
+  targets[LEGACY_GLOBAL_DISPATCHER_SYMBOL] = slots.legacy;
+}

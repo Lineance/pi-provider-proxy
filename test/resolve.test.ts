@@ -242,6 +242,14 @@ describe("formatting helpers", () => {
     expect(lines.join("\n")).toContain(`route: proxy ${PROXY}`);
   });
 
+  it("does not confuse prototype members with provider rules", () => {
+    const lines = explainRoute("shared.test", {
+      config: config(),
+      hostToProviders: new Map([["shared.test", ["constructor"]]]),
+    });
+    expect(lines.join("\n")).toContain("provider rule [constructor]: (none)");
+  });
+
   it("explains inherit semantics", () => {
     const lines = explainRoute("api.unknown.test", { config: config(), hostToProviders: index() }).join("\n");
     expect(lines).toContain("no model uses this host");

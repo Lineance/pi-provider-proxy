@@ -236,6 +236,47 @@ describe("loadConfig", () => {
     expect(loaded.config.enabled).toBe(true);
   });
 
+  it("blocks the project layer when trust is unknown even if allowlisted", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "repo");
+    writeConfigFile(
+      join(agentDir, CONFIG_FILE_NAME),
+      JSON.stringify({ projectAccess: { [canonicalProjectPath(project)]: "allow" } }),
+    );
+    writeConfigFile(join(project, ".pi", CONFIG_FILE_NAME), JSON.stringify({ enabled: false }));
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      // No projectTrusted option: trust not yet determined (fail-closed).
+    });
+
+    expect(loaded.projectAllowed).toBe(false);
+    expect(loaded.projectLoaded).toBe(false);
+    expect(loaded.config.enabled).toBe(true);
+  });
+
+  it("canonicalizes project keys case-insensitively on win32", () => {
+    const dir = tempDir();
+    const agentDir = join(dir, "agent");
+    const project = join(dir, "Repo");
+    const key = join(dir, "repo").toLowerCase();
+    writeConfigFile(join(agentDir, CONFIG_FILE_NAME), JSON.stringify({ projectAccess: { [key]: "allow" } }));
+    writeConfigFile(join(project, ".pi", CONFIG_FILE_NAME), JSON.stringify({ enabled: false }));
+
+    const loaded = loadConfig({
+      cwd: project,
+      env: { PI_CODING_AGENT_DIR: agentDir },
+      projectTrusted: true,
+      platform: "win32",
+    });
+
+    expect(loaded.projectAllowed).toBe(true);
+    expect(loaded.projectLoaded).toBe(true);
+    expect(loaded.config.enabled).toBe(false);
+  });
+
   it("blocks an allowlisted project when pi considers it untrusted", () => {
     const dir = tempDir();
     const agentDir = join(dir, "agent");

@@ -109,7 +109,9 @@ export function validateProxyUrl(value: string): string | undefined {
   try {
     parsed = new URL(value);
   } catch {
-    return `invalid URL: ${value}`;
+    // The message can end up on screen (config problems in /proxy and the
+    // session_start warning), so it must not echo credentials back.
+    return `invalid URL: ${redactProxyUrl(value)}`;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return `unsupported protocol ${parsed.protocol} — undici supports http:// and https:// proxies only; use your client's mixed/HTTP port (e.g. Clash mihomo mixed-port 7890)`;
@@ -415,6 +417,20 @@ export function serializeConfig(config: Config): string {
     statusLineShowDirect: config.statusLineShowDirect,
     projectAccess: config.projectAccess,
   });
+}
+
+/** Serialize a value with sorted object keys so structurally equal values compare equal. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",");
+    return `{${entries}}`;
+  }
+  return JSON.stringify(value);
 }
 
 function serializeRule(rule: RouteRule): unknown {

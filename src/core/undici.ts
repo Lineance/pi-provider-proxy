@@ -3,7 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { isDispatcherLike, peekGlobalDispatcher } from "./global-symbols.js";
+import {
+  isDispatcherLike,
+  peekGlobalDispatcher,
+  readGlobalDispatcherSlots,
+  restoreGlobalDispatcherSlots,
+} from "./global-symbols.js";
 import { UndiciResolutionError, type UndiciModule, type UndiciResolution } from "../types.js";
 
 const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
@@ -251,6 +256,7 @@ export async function resolveUndici(options: UndiciResolutionOptions = {}): Prom
     if (tried.has(resolved)) continue;
     tried.add(resolved);
 
+    const slotsBefore = readGlobalDispatcherSlots();
     let loaded: unknown;
     try {
       loaded = await loadModule(resolved);
@@ -258,6 +264,11 @@ export async function resolveUndici(options: UndiciResolutionOptions = {}): Prom
       attempts.push(`${candidate.reason} (${resolved}): import failed: ${errorMessage(error)}`);
       continue;
     }
+    // Importing a fresh undici copy has a module-level side effect: an empty
+    // current slot is auto-filled with a default Agent and the legacy slot is
+    // mirrored. Restore the pre-load values so resolving a fallback copy never
+    // disturbs a dispatcher another generation (or pi) already installed.
+    restoreGlobalDispatcherSlots(slotsBefore);
 
     const module = asUndiciModule(loaded);
     if (!module) {

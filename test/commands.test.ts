@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -194,6 +194,71 @@ describe("/proxy command", () => {
       });
       await handleCommand(runtime, "project allow", ctx);
       await handleCommand(runtime, "provider-b direct --project", ctx);
+      expect(existsSync(join(projectCwd, ".pi", "pi-provider-proxy.json"))).toBe(true);
+    } finally {
+      rmSync(projectCwd, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to overwrite a layer that changed on disk since load", async () => {
+    const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
+    const { ctx, ui } = createFakeContext({ models: modelsFor({ "provider-a": "https://api.example.com" }) });
+
+    const globalPath = join(agentDir, "pi-provider-proxy.json");
+    writeFileSync(globalPath, JSON.stringify({ providers: { "external-edit": "direct" } }));
+    await handleCommand(runtime, "on", ctx);
+
+    expect(ui.notifications.at(-1)?.type).toBe("error");
+    expect(ui.notifications.at(-1)?.message).toMatch(/changed on disk.*reload/s);
+    expect(JSON.parse(readFileSync(globalPath, "utf8"))).toEqual({
+      providers: { "external-edit": "direct" },
+    });
+  });
+
+  it("refuses to write when the layer file cannot be parsed", async () => {
+    const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
+    const { ctx, ui } = createFakeContext({ models: modelsFor({ "provider-a": "https://api.example.com" }) });
+
+    const globalPath = join(agentDir, "pi-provider-proxy.json");
+    writeFileSync(globalPath, "{oops");
+    await handleCommand(runtime, "off", ctx);
+
+    expect(ui.notifications.at(-1)?.type).toBe("error");
+    expect(ui.notifications.at(-1)?.message).toMatch(/cannot update.*fix the file/s);
+    expect(readFileSync(globalPath, "utf8")).toBe("{oops");
+  });
+
+  it("warns when an allowlisted project is untrusted, and clears projectLoaded with the layer", async () => {
+    const projectCwd = mkdtempSync(join(tmpdir(), "ppp-untrusted-"));
+    try {
+      mkdirSync(join(projectCwd, ".pi"), { recursive: true });
+      writeFileSync(
+        join(projectCwd, ".pi", "pi-provider-proxy.json"),
+        JSON.stringify({ providers: { "project-a": "direct" } }),
+      );
+      const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
+      const { ctx, ui } = createFakeContext({
+        models: modelsFor({ "provider-a": "https://api.example.com", "project-a": "https://p.example.net" }),
+        cwd: projectCwd,
+        projectTrusted: false,
+      });
+
+      await handleCommand(runtime, "project allow", ctx);
+      expect(runtime.projectDecision).toBe("allow");
+      expect(runtime.projectAllowed).toBe(false);
+      expect(runtime.projectNotice()).toMatch(/allowlisted but pi considers this project untrusted/);
+      expect(ui.notifications.at(-1)?.message).toMatch(/not active/);
+
+      // Trusted now: the layer loads; removing its last rule clears projectLoaded.
+      const trusted = createFakeContext({
+        models: modelsFor({ "provider-a": "https://api.example.com", "project-a": "https://p.example.net" }),
+        cwd: projectCwd,
+        projectTrusted: true,
+      });
+      await handleCommand(runtime, "reload", trusted.ctx);
+      expect(runtime.configPaths.projectLoaded).toBe(true);
+      await handleCommand(runtime, "project-a inherit --project", trusted.ctx);
+      expect(runtime.configPaths.projectLoaded).toBe(false);
       expect(existsSync(join(projectCwd, ".pi", "pi-provider-proxy.json"))).toBe(true);
     } finally {
       rmSync(projectCwd, { recursive: true, force: true });

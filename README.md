@@ -116,7 +116,9 @@ The project layer is **opt-in per directory**: it loads only when (a) the global
 the directory under `projectAccess` (run `/proxy project allow` inside it) and (b) pi considers the
 project trusted. pi's own trust prompt never engages for this file alone, so an unenabled project
 config is simply ignored — a cloned repository cannot redirect your traffic just by shipping one.
-`/proxy project` shows the current decision; `/proxy project deny` or `clear` revokes it.
+`/proxy project` shows the current decision; `/proxy project deny` or `clear` revokes it. Allow the
+directory exactly as pi reports it: symlink/junction/subst variants of the same path do not match
+(the layer simply stays unloaded — fail-closed).
 
 ```jsonc
 {
@@ -235,7 +237,7 @@ see [docs/architecture.md](docs/architecture.md) for why that is safe.
 
 ## Troubleshooting
 
-**`dispatcher: FAILED — Could not resolve the undici instance pi uses`**
+**`dispatcher: FAILED — Could not resolve a usable undici instance …`**
 This now only happens when the packaged `undici` dependency is missing (an incomplete install).
 Reinstall the package (`pi install npm:pi-provider-proxy`), or set `PI_PROVIDER_PROXY_UNDICI` to a
 `undici/index.js`, and include the `/proxy` output when reporting.

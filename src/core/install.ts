@@ -15,7 +15,12 @@ import type { ProxyStats } from "./stats.js";
 import { errorMessage, resolveUndiciCached, type UndiciResolutionOptions } from "./undici.js";
 
 export type InstallState =
-  | { status: "installed"; undiciPath: string; affectsPi: boolean }
+  | {
+      status: "installed";
+      undiciPath: string;
+      /** True when a dispatcher was already installed before this extension resolved undici. */
+      affectsPi: boolean;
+    }
   | { status: "disabled"; reason: string }
   | { status: "failed"; reason: string; attempts: readonly string[] };
 
@@ -79,6 +84,13 @@ export class DispatcherInstaller {
       const { module } = resolution;
       this.module = module;
       const current = module.getGlobalDispatcher();
+      // Mixed-generation note: if pi's process had undici 7 while we loaded an
+      // undici 8 copy, getGlobalDispatcher() would lazily fill the empty
+      // current slot and mirror a wrapper over pi's dispatcher in the legacy
+      // slot. resolveUndici() already undoes the import side effect, and the
+      // scenario is theoretical (every standalone pi binary ships undici 8,
+      // and a Node pi resolves pi's own copy), so the install-time capture is
+      // accepted as best-effort.
       const alreadyOurs = this.handle?.dispatcher === current;
 
       if (!alreadyOurs) {
@@ -122,7 +134,7 @@ export class DispatcherInstaller {
       this.state = {
         status: "installed",
         undiciPath: resolution.path,
-        affectsPi: module.getGlobalDispatcher() === installed.dispatcher,
+        affectsPi: resolution.affectsPi,
       };
       return this.state;
     } catch (error) {

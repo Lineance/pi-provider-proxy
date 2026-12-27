@@ -77,6 +77,20 @@ describe("DispatcherInstaller", () => {
     expect(installer.isActive()).toBe(true);
   });
 
+  it("reports whether a dispatcher was already installed, from the resolution", async () => {
+    const fake = createFakeUndici();
+    const resolveUndici = (): Promise<UndiciResolution> => Promise.resolve(resolutionFor(fake, false));
+    const installer = new DispatcherInstaller({
+      resolveRoute: () => route,
+      stats: new ProxyStats(),
+      resolveUndici,
+    });
+
+    const state = await installer.ensure();
+    expect(state.status).toBe("installed");
+    if (state.status === "installed") expect(state.affectsPi).toBe(false);
+  });
+
   it("stays disabled when PI_PROVIDER_PROXY_DISABLE is set", async () => {
     const fake = createFakeUndici();
     const { installer } = createInstaller({ fake, env: { PI_PROVIDER_PROXY_DISABLE: "1" } });

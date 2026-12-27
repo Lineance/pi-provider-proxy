@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildConfig,
+  canonicalJson,
   DEFAULT_CONFIG,
   mergeRawConfig,
   parseConfigLayer,
@@ -27,6 +28,24 @@ describe("validateProxyUrl", () => {
   it("rejects garbage", () => {
     expect(validateProxyUrl("not a url")).toMatch(/invalid URL/);
     expect(validateProxyUrl("http://")).toMatch(/invalid URL|no host/);
+  });
+
+  it("masks credentials in invalid-URL errors", () => {
+    // A credentialed URL can easily be invalid (bad port, stray space); the
+    // message ends up on screen via config problems, so it must not echo it.
+    const message = validateProxyUrl("http://user:pass@proxy.example:99999");
+    expect(message).toMatch(/invalid URL/);
+    expect(message).not.toContain("user:pass");
+    expect(message).toContain("***");
+  });
+});
+
+describe("canonicalJson", () => {
+  it("compares structurally equal values regardless of key order", () => {
+    expect(canonicalJson({ b: 1, a: { y: [2, { k: "v" }], x: null } })).toBe(
+      canonicalJson({ a: { x: null, y: [2, { k: "v" }] }, b: 1 }),
+    );
+    expect(canonicalJson({ a: 1 })).not.toBe(canonicalJson({ a: 2 }));
   });
 });
 

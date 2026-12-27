@@ -8,6 +8,7 @@ import {
   GLOBAL_DISPATCHER_SYMBOL,
   LEGACY_GLOBAL_DISPATCHER_SYMBOL,
   peekGlobalDispatcher,
+  readGlobalDispatcherSlots,
 } from "../src/core/global-symbols.js";
 import {
   resetUndiciCache,
@@ -281,6 +282,29 @@ describe("resolveUndici", () => {
     } finally {
       (globalThis as unknown as Record<symbol, unknown>)[GLOBAL_DISPATCHER_SYMBOL] = previous;
     }
+  });
+
+  it("restores the dispatcher slots when importing the module mutates them", async () => {
+    const fake = createFakeUndici();
+    const before = readGlobalDispatcherSlots();
+    const slots = globalThis as unknown as Record<symbol, unknown>;
+
+    const resolution = await resolveUndici(
+      resolutionOptions({
+        loadModule: () => {
+          // Simulate the module-level side effect: a fresh undici copy fills an
+          // empty current slot with a default agent and mirrors the legacy slot.
+          slots[GLOBAL_DISPATCHER_SYMBOL] = createFakeDispatcher("auto-installed");
+          slots[LEGACY_GLOBAL_DISPATCHER_SYMBOL] = createFakeDispatcher("wrapper");
+          return Promise.resolve(fake.module);
+        },
+        resolveFromAnchor: () => "/fake/undici/index.js",
+      }),
+    );
+
+    expect(resolution.module).toBe(fake.module);
+    expect(readGlobalDispatcherSlots().current).toBe(before.current);
+    expect(readGlobalDispatcherSlots().legacy).toBe(before.legacy);
   });
 
   it("falls back to the legacy dispatcher slot used by undici 7", () => {
