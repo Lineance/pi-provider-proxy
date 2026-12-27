@@ -18,7 +18,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          registry-url: https://registry.npmjs.org
+
+      # npm trusted publishing (OIDC) requires npm >= 11.5.1; node 22 bundles
+      # an older npm, so upgrade before publishing.
+      - name: Upgrade npm for trusted publishing
+        run: npm install -g npm@latest
 
       - run: npm ci --no-audit --no-fund
 
@@ -34,10 +38,11 @@ jobs:
             exit 1
           fi
 
+      # Authenticated via npm trusted publishing (OIDC): the id-token: write
+      # permission above lets npm exchange a GitHub-issued identity for this
+      # exact repository + workflow. No NPM_TOKEN secret is involved.
       - name: Publish with provenance
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: GitHub release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
