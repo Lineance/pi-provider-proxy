@@ -19,7 +19,9 @@ function fail(message) {
 
 function packReport() {
   const npmCli = process.env["npm_execpath"];
-  const args = ["pack", "--dry-run", "--json"];
+  // --ignore-scripts keeps the `prepare` script (husky) from printing into the
+  // JSON stream — newer npm emits its output on stdout, which breaks parsing.
+  const args = ["pack", "--dry-run", "--json", "--ignore-scripts"];
   const output = npmCli
     ? execFileSync(process.execPath, [npmCli, ...args], { encoding: "utf8" })
     : execFileSync("npm", args, { encoding: "utf8", shell: process.platform === "win32" });
@@ -28,7 +30,12 @@ function packReport() {
   const end = output.lastIndexOf("]");
   if (start === -1 || end === -1) fail(`unexpected npm pack output: ${output.slice(0, 400)}`);
 
-  const [report] = JSON.parse(output.slice(start, end + 1));
+  let report;
+  try {
+    [report] = JSON.parse(output.slice(start, end + 1));
+  } catch (error) {
+    fail(`unexpected npm pack output (cannot parse): ${String(error)}\n${output.slice(0, 400)}`);
+  }
   if (report === undefined) fail("npm pack --dry-run produced no report");
   return report;
 }
