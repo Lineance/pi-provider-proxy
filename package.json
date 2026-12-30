@@ -86,7 +86,7 @@
     "@types/node": "^22.15.0",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^5.1.0",
-    "eslint": "^9.27.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.1.0",
     "gaxios": "^8.4.0",
     "globals": "^16.1.0",
