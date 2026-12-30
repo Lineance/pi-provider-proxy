@@ -7,7 +7,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { describeRule, formatRoute, matchesPattern, normalizeHost } from "../core/resolve.js";
-import { validateProxyUrl, type RouteRule } from "../core/config.js";
+import { isStatusLineColor, STATUS_LINE_COLORS, validateProxyUrl, type RouteRule } from "../core/config.js";
 import { formatProbeResult } from "../core/probe.js";
 import { renderStatusLine } from "./status.js";
 import { OPERATIONS, type Operation } from "../core/context.js";
@@ -38,6 +38,7 @@ const USAGE = [
   "  /proxy project clear          forget the decision for this directory",
   "  /proxy status                 show status-line settings + preview",
   "  /proxy status auto|always|off  when the footer line is rendered",
+  "  /proxy status color <token>   active badge theme color (default accent)",
   "  /proxy status direct on|off   legacy: allow the minimal badge for direct-only rules",
   "  append --project to write <cwd>/.pi/pi-provider-proxy.json instead of the global file",
 ].join("\n");
@@ -394,11 +395,27 @@ function handleStatus(
     ctx.ui.notify(
       [
         `pi-provider-proxy status line: ${config.statusLine}`,
+        `active color: ${config.statusLineColor} (off/inactive: dim; error: error)`,
         `legacy direct-only visibility: ${config.statusLineShowDirect ? "on" : "off"}`,
         `preview: ${preview}`,
       ].join("\n"),
       "info",
     );
+    return;
+  }
+
+  if (what === "color") {
+    const color = rest[1];
+    if (rest.length !== 2 || !isStatusLineColor(color)) {
+      ctx.ui.notify(`pi-provider-proxy: /proxy status color <${STATUS_LINE_COLORS.join("|")}>`, "error");
+      return;
+    }
+    runtime.setStatusLineColor(color, target);
+    ctx.ui.notify(
+      `pi-provider-proxy: active status color → ${color}; off/inactive and error colors stay fixed`,
+      "info",
+    );
+    updateStatus(ctx, runtime);
     return;
   }
 
@@ -490,6 +507,7 @@ function renderOverview(runtime: ProxyRuntime): string {
   lines.push(
     `status line: ${runtime.config.statusLine} (minimal; legacy direct-only visibility: ${runtime.config.statusLineShowDirect ? "on" : "off"})`,
   );
+  lines.push(`active status color: ${runtime.config.statusLineColor} (off/inactive: dim; error: error)`);
   lines.push(
     `config: ${shortenPath(paths.global)}${paths.projectLoaded ? ` + ${shortenPath(paths.project)}` : ""}`,
   );
@@ -571,7 +589,7 @@ function renderHostDetail(runtime: ProxyRuntime, host: string): string {
 
 function updateStatus(ctx: ExtensionContext, runtime: ProxyRuntime): void {
   try {
-    ctx.ui.setStatus("provider-proxy", renderStatusLine(runtime) || undefined);
+    ctx.ui.setStatus("provider-proxy", renderStatusLine(runtime, { theme: ctx.ui.theme }) || undefined);
   } catch {
     // Status rendering must never break a command.
   }

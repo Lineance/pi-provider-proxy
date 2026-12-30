@@ -44,6 +44,11 @@
       "default": "auto",
       "description": "Minimal footer badge (proxy: active/off/error/inactive). auto shows it when proxy rules exist, the extension is off or installation failed."
     },
+    "statusLineColor": {
+      "enum": ["accent", "dim", "muted", "success", "warning", "error", "text"],
+      "default": "accent",
+      "description": "Pi theme foreground token for proxy: active. text skips explicit coloring. Off/inactive always use dim and errors always use error; colors follow the current theme."
+    },
     "statusLineShowDirect": {
       "type": "boolean",
       "default": false,

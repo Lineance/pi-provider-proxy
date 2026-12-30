@@ -528,6 +528,12 @@ export class ProxyRuntime {
     });
   }
 
+  setStatusLineColor(color: Config["statusLineColor"], target: ConfigTarget = "global"): void {
+    this.mutateLayer(target, (raw) => {
+      raw.statusLineColor = color;
+    });
+  }
+
   setEnabled(enabled: boolean, target: ConfigTarget = "global"): void {
     this.mutateLayer(target, (raw) => {
       raw.enabled = enabled;

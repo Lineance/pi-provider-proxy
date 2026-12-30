@@ -50,6 +50,12 @@ export default function(pi) {
     await provider.refreshModels({ allowNetwork: true, force: true, baseUrl: provider.baseUrl, signal,
       publish: async publication => { publication.update?.(); return true; },
     });
+    ctx.ui.notify("smoke-footer-theme:" + JSON.stringify({
+      accent: ctx.ui.theme.fg("accent", "proxy: active"),
+      success: ctx.ui.theme.fg("success", "proxy: active"),
+      text: "proxy: active",
+      off: ctx.ui.theme.fg("dim", "proxy: off"),
+    }), "info");
   } });
 }
 `,
@@ -102,6 +108,17 @@ export default function(pi) {
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString();
   });
+  const uiSteps = [
+    { id: "color-success", message: "/proxy status color success", expected: "success" },
+    { id: "color-text", message: "/proxy status color text", expected: "text" },
+    { id: "color-accent", message: "/proxy status color accent", expected: "accent" },
+    { id: "color-off", message: "/proxy off", expected: "off" },
+    { id: "color-on", message: "/proxy on", expected: "accent" },
+  ];
+  const renderedStatuses = new Map();
+  let uiIndex = 0,
+    latestStatus,
+    expectedFooter;
   const settled = new Promise((resolveDone, reject) => {
     const timer = setTimeout(
       () => reject(new Error(`Pi RPC smoke timed out: ${stderr.slice(-3000)}`)),
@@ -131,9 +148,32 @@ export default function(pi) {
           clearTimeout(timer);
           reject(new Error(JSON.stringify(event)));
         }
-        if (event.type === "response" && event.id === "preflight" && event.success) {
+        if (
+          event.type === "extension_ui_request" &&
+          event.method === "setStatus" &&
+          event.statusKey === "provider-proxy"
+        )
+          latestStatus = event.statusText;
+        if (
+          event.type === "extension_ui_request" &&
+          event.method === "notify" &&
+          event.message?.startsWith("smoke-footer-theme:")
+        )
+          expectedFooter = JSON.parse(event.message.slice("smoke-footer-theme:".length));
+        const completedUiStep = uiSteps[uiIndex - 1];
+        if (
+          event.type === "response" &&
+          event.success &&
+          (event.id === "preflight" || (completedUiStep !== undefined && event.id === completedUiStep.id))
+        ) {
+          if (completedUiStep) renderedStatuses.set(completedUiStep.id, latestStatus);
+          const next = uiSteps[uiIndex++];
           child.stdin.write(
-            JSON.stringify({ id: "smoke", type: "prompt", message: "Local integration probe" }) + "\n",
+            JSON.stringify(
+              next
+                ? { id: next.id, type: "prompt", message: next.message }
+                : { id: "smoke", type: "prompt", message: "Local integration probe" },
+            ) + "\n",
           );
         }
         if (event.type === "message_update" && event.assistantMessageEvent?.type === "text_delta")
@@ -148,6 +188,13 @@ export default function(pi) {
   child.stdin.write(JSON.stringify({ id: "preflight", type: "prompt", message: "/smoke-preflight" }) + "\n");
   await settled;
   assert.equal(assistant, "proxy smoke ok");
+  assert.ok(expectedFooter, "real Pi theme colors must be available");
+  for (const step of uiSteps)
+    assert.equal(
+      renderedStatuses.get(step.id),
+      expectedFooter[step.expected],
+      `${step.id}: footer must use the real Pi theme`,
+    );
   for (const endpoint of endpoints) {
     assert.ok(
       proxy.connects.includes(new URL(endpoint.url).host),
@@ -162,7 +209,7 @@ export default function(pi) {
   clearTimeout(timer);
   assert.equal(code, 0, stderr.slice(-3000));
   process.stdout.write(
-    `Pi RPC smoke passed (${process.env.PI_SMOKE_BIN ? "standalone" : "npm/Node"}): real loader, auth/login/refresh/discovery/model routes, SSE and clean shutdown\n`,
+    `Pi RPC smoke passed (${process.env.PI_SMOKE_BIN ? "standalone" : "npm/Node"}): real loader, theme-colored footer, auth/login/refresh/discovery/model routes, SSE and clean shutdown\n`,
   );
 } finally {
   if (child && child.exitCode === null) {

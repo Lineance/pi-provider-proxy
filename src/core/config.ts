@@ -9,6 +9,12 @@
 export type ProviderMode = "inherit" | "direct" | "proxy";
 
 export type StatusLineMode = "auto" | "always" | "off";
+export const STATUS_LINE_COLORS = ["accent", "dim", "muted", "success", "warning", "error", "text"] as const;
+export type StatusLineColor = (typeof STATUS_LINE_COLORS)[number];
+
+export function isStatusLineColor(value: unknown): value is StatusLineColor {
+  return typeof value === "string" && (STATUS_LINE_COLORS as readonly string[]).includes(value);
+}
 export type FailureMode = "compat" | "strict";
 export type OperationRules = Partial<
   Record<"chat" | "image" | "classifier" | "deferred" | "auth" | "discovery" | "probe", RouteRule>
@@ -32,6 +38,8 @@ export interface Config {
   hosts: Record<string, RouteRule>;
   loopbackAlwaysDirect: boolean;
   statusLine: StatusLineMode;
+  /** Active badge theme token; off/inactive stay dim and errors keep their error color. */
+  statusLineColor: StatusLineColor;
   /** Legacy auto-visibility trigger for direct/inherit rules; the footer stays minimal. */
   statusLineShowDirect: boolean;
   /** Project directories allowed/denied to load their own layer. Global layer only. */
@@ -51,6 +59,7 @@ export interface RawConfig {
   hosts?: Record<string, RouteRule>;
   loopbackAlwaysDirect?: boolean;
   statusLine?: StatusLineMode;
+  statusLineColor?: StatusLineColor;
   statusLineShowDirect?: boolean;
   projectAccess?: Record<string, ProjectAccess>;
   failureMode?: FailureMode;
@@ -77,6 +86,7 @@ export const DEFAULT_CONFIG: Config = {
   hosts: {},
   loopbackAlwaysDirect: true,
   statusLine: "auto",
+  statusLineColor: "accent",
   statusLineShowDirect: false,
   projectAccess: {},
   failureMode: "compat",
@@ -95,6 +105,7 @@ const TOP_LEVEL_KEYS = new Set([
   "hosts",
   "loopbackAlwaysDirect",
   "statusLine",
+  "statusLineColor",
   "statusLineShowDirect",
   "projectAccess",
   "failureMode",
@@ -313,6 +324,11 @@ export function parseConfigLayer(
     }
   }
 
+  if (raw["statusLineColor"] !== undefined) {
+    if (isStatusLineColor(raw["statusLineColor"])) value.statusLineColor = raw["statusLineColor"];
+    else issues.push({ path: "statusLineColor", message: `expected ${STATUS_LINE_COLORS.join(", ")}` });
+  }
+
   if (raw["failureMode"] !== undefined) {
     if (raw["failureMode"] === "compat" || raw["failureMode"] === "strict")
       value.failureMode = raw["failureMode"];
@@ -404,6 +420,7 @@ function withDefaults(raw: RawConfig): Config {
     hosts: raw.hosts ?? {},
     loopbackAlwaysDirect: raw.loopbackAlwaysDirect ?? DEFAULT_CONFIG.loopbackAlwaysDirect,
     statusLine: raw.statusLine ?? DEFAULT_CONFIG.statusLine,
+    statusLineColor: raw.statusLineColor ?? DEFAULT_CONFIG.statusLineColor,
     statusLineShowDirect: raw.statusLineShowDirect ?? DEFAULT_CONFIG.statusLineShowDirect,
     projectAccess: raw.projectAccess ?? {},
     failureMode: raw.failureMode ?? DEFAULT_CONFIG.failureMode,
@@ -464,6 +481,7 @@ export function serializeRawConfig(raw: RawConfig): string {
   if (raw.default !== undefined) body["default"] = serializeRule(raw.default);
   if (raw.loopbackAlwaysDirect !== undefined) body["loopbackAlwaysDirect"] = raw.loopbackAlwaysDirect;
   if (raw.statusLine !== undefined) body["statusLine"] = raw.statusLine;
+  if (raw.statusLineColor !== undefined) body["statusLineColor"] = raw.statusLineColor;
   if (raw.statusLineShowDirect !== undefined) body["statusLineShowDirect"] = raw.statusLineShowDirect;
   const providers = sortedEntries(raw.providers);
   if (providers.length > 0) {
@@ -490,6 +508,7 @@ export function serializeConfig(config: Config): string {
     hosts: config.hosts,
     loopbackAlwaysDirect: config.loopbackAlwaysDirect,
     statusLine: config.statusLine,
+    statusLineColor: config.statusLineColor,
     statusLineShowDirect: config.statusLineShowDirect,
     projectAccess: config.projectAccess,
     failureMode: config.failureMode,

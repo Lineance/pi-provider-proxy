@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. pi reads this file and shows entries newer
 than the installed version after an update, so keep headings in `## [version]` form.
 
+## [0.3.1] - 2026-12-30
+
+### Added
+
+- Theme-aware footer colors via `statusLineColor` and `/proxy status color <token>` (default `accent`).
+  Active supports seven theme tokens; off/inactive stay `dim` and errors stay `error`. Diagnostics
+  remain plain text, and cosmetic changes do not interrupt active provider calls or change routing.
+- Real Pi RPC smoke coverage for theme-colored status changes and off/on restoration.
+
+### Changed
+
+- README examples use neutral proxy endpoints and placeholder paths without naming specific proxy
+  clients or embedding personal environment details.
+
 ## [0.3.0] - 2026-12-30
 
 ### Changed

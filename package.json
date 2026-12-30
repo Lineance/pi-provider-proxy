@@ -1,6 +1,6 @@
 {
   "name": "pi-provider-proxy",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Provider-scoped proxy routing for pi: HTTP/SSE, WebSocket, SDK calls, authentication and model discovery, with explicit coverage diagnostics.",
   "keywords": [
     "pi-package",

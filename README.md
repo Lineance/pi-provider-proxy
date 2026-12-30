@@ -24,6 +24,19 @@ route details appear here; use `/proxy` or `/proxy coverage` for those.
 default and operation rules, and still shows off/error states. `always` forces the minimal badge;
 `off` hides it. The legacy `statusLineShowDirect` option only affects auto visibility, never detail.
 
+The active badge uses Pi's `accent` theme color by default. Set `statusLineColor` to `accent`, `dim`,
+`muted`, `success`, `warning`, `error`, or `text`; `text` leaves it uncolored. `proxy: off` and
+`proxy: inactive` always use `dim`, and `proxy: error` always uses `error`, regardless of that setting.
+Exact hues follow the current theme, not fixed RGB values. Colors refresh on status updates, including
+agent/turn start; `/proxy reload` also refreshes them after a theme change. For example:
+
+```text
+/proxy status color accent
+/proxy status color muted
+```
+
+Color changes are cosmetic: they do not change routes or retire active provider connections.
+
 ---
 
 ## Why
@@ -116,6 +129,7 @@ use the updated route. Cosmetic status changes do not retire connections.
 | `/proxy why <host\|provider>`         | Explain which rule wins and why (includes provider, hosts, `NO_PROXY` interplay)                          |
 | `/proxy stats`                        | Request counters (`direct` / `proxy` / `inherit` / `errors`)                                              |
 | `/proxy status`                       | Show status-line settings and a live preview                                                              |
+| `/proxy status color <token>`         | Active badge theme color; off/inactive stay dim and errors keep their error color                         |
 | `/proxy status auto`·`always`·`off`   | When the footer line renders (`auto`: only when something is proxied, disabled or broken)                 |
 | `/proxy status direct on`·`off`       | Legacy: show the minimal badge for direct-only rules in auto mode                                         |
 | `/proxy project`                      | Project-layer status for this directory (decision, file state, effective state)                           |
@@ -170,6 +184,7 @@ directory exactly as pi reports it: symlink/junction/subst variants of the same 
   },
   "loopbackAlwaysDirect": true,
   "statusLine": "auto",
+  "statusLineColor": "accent",
   "statusLineShowDirect": false,
   "failureMode": "compat",
   "nodeHttp": false,
@@ -212,6 +227,7 @@ network sandbox and cannot constrain paths the extension did not intercept.**
 | `hosts`                | map                         | `{}`        | Raw host rules: `api.x.test`, `*.x.test`, `*`                                                        |
 | `loopbackAlwaysDirect` | boolean                     | `true`      | Keeps loopback / link-local / RFC1918 / `.local` off the proxy                                       |
 | `statusLine`           | `auto` \| `always` \| `off` | `auto`      | Footer summary; `auto` shows it only when something is proxied, disabled or broken                   |
+| `statusLineColor`      | theme foreground token      | `accent`    | Active badge color; `text` skips coloring. Off/inactive use `dim`; errors use `error`                |
 | `statusLineShowDirect` | boolean                     | `false`     | Legacy auto-visibility trigger for direct/inherit-only rules; no route details                       |
 | `projectAccess`        | map of `"allow" \| "deny"`  | `{}`        | Which directories may load their own layer. Global layer only — a project can never allowlist itself |
 

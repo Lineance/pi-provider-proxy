@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,36 @@ describe("runtime lifecycle and diagnostic accuracy", () => {
     expect(() => {
       runtime.setDefaultRule({ mode: "direct" });
     }).not.toThrow();
+  });
+
+  it("changes status color during active calls without retiring sessions or changing routes", async () => {
+    const cleanup = vi.fn();
+    await runtime.uninstall();
+    runtime = new ProxyRuntime({
+      api: createFakeApi().api,
+      env: { PI_CODING_AGENT_DIR: directory },
+      cleanupSession: cleanup,
+    });
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const provider = { getModels: () => [], stream: (_m: unknown, _c: unknown, _o: unknown) => pending };
+    const { ctx } = createFakeContext({ cwd: directory, providers: { a: provider } });
+    await runtime.refresh(ctx);
+    const stream = provider.stream({}, {}, { sessionId: "example-session" });
+    try {
+      runtime.setStatusLineColor("muted");
+      expect(runtime.config.statusLineColor).toBe("muted");
+      expect(runtime.config.default.mode).toBe("inherit");
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(join(directory, "pi-provider-proxy.json"), "utf8"))).toMatchObject({
+        statusLineColor: "muted",
+      });
+    } finally {
+      finish?.();
+      await stream;
+    }
   });
 
   it("cleans shared host session resources before switching cached connection routes", async () => {

@@ -4,6 +4,7 @@ import {
   buildConfig,
   canonicalJson,
   DEFAULT_CONFIG,
+  STATUS_LINE_COLORS,
   mergeRawConfig,
   parseConfigLayer,
   proxyUrlFor,
@@ -96,6 +97,21 @@ describe("parseConfigLayer", () => {
     expect(value.default).toEqual({ mode: "proxy" });
   });
 
+  it.each(STATUS_LINE_COLORS)("accepts statusLineColor %s", (statusLineColor) => {
+    expect(parseConfigLayer({ statusLineColor })).toEqual({ value: { statusLineColor }, issues: [] });
+  });
+
+  it.each(["blue", "#00aaff", "ACCENT", "", "\u001b[94m", 42, null, [], {}])(
+    "rejects invalid statusLineColor %j",
+    (statusLineColor) => {
+      const parsed = parseConfigLayer({ statusLineColor });
+      expect(parsed.value.statusLineColor).toBeUndefined();
+      expect(parsed.issues).toEqual([
+        { path: "statusLineColor", message: `expected ${STATUS_LINE_COLORS.join(", ")}` },
+      ]);
+    },
+  );
+
   it("validates statusLine and booleans", () => {
     const { issues } = parseConfigLayer({ statusLine: "sometimes", enabled: "yes", loopbackAlwaysDirect: 1 });
     expect(issues.map((issue) => issue.path).sort()).toEqual([
@@ -120,6 +136,25 @@ describe("buildConfig", () => {
     expect(config.providers).toEqual({ a: { mode: "proxy" }, b: { mode: "inherit" } });
     expect(config.enabled).toBe(false);
     expect(layers).toEqual(["global", "project"]);
+  });
+
+  it("defaults older configs to accent and layers color independently of visibility", () => {
+    expect(buildConfig([{ label: "old", raw: { statusLine: "always" } }]).config.statusLineColor).toBe(
+      "accent",
+    );
+    const built = buildConfig([
+      { label: "global", raw: { statusLine: "always", statusLineColor: "success" } },
+      { label: "project", raw: { statusLineColor: "muted" } },
+    ]);
+    expect(built.config.statusLine).toBe("always");
+    expect(built.config.statusLineColor).toBe("muted");
+    expect(built.issues).toEqual([]);
+    const invalid = buildConfig([
+      { label: "global", raw: { statusLineColor: "success" } },
+      { label: "project", raw: { statusLineColor: "#123456" } },
+    ]);
+    expect(invalid.config.statusLineColor).toBe("success");
+    expect(invalid.issues[0]?.path).toBe("statusLineColor");
   });
 
   it("prefixes issues with the layer label", () => {
@@ -215,6 +250,16 @@ describe("serializeRawConfig", () => {
     expect(Object.keys(parsed["projectAccess"] as object)).toEqual(["/a", "/b"]);
   });
 
+  it("round-trips an explicit color without adding inherited/default values", () => {
+    const raw = { statusLineColor: "dim" as const };
+    const serialized = JSON.parse(serializeRawConfig(raw)) as Record<string, unknown>;
+    expect(serialized).toEqual({
+      $schema: "https://unpkg.com/pi-provider-proxy/schema.json",
+      statusLineColor: "dim",
+    });
+    expect(parseConfigLayer(serialized)).toEqual({ value: raw, issues: [] });
+  });
+
   it("omits everything for an empty layer except the schema pointer", () => {
     const body = serializeRawConfig({});
     expect(JSON.parse(body)).toEqual({ $schema: "https://unpkg.com/pi-provider-proxy/schema.json" });
@@ -225,6 +270,7 @@ describe("serializeConfig", () => {
   it("round-trips through parseConfigLayer", () => {
     const config: Config = {
       ...DEFAULT_CONFIG,
+      statusLineColor: "warning",
       providers: { b: { mode: "direct" }, a: { mode: "proxy", proxy: "http://127.0.0.1:7890" } },
       hosts: { "*.internal.test": { mode: "direct" } },
     };
@@ -241,6 +287,7 @@ describe("serializeConfig", () => {
       b: { mode: "direct" },
     });
     expect(value.default).toEqual({ mode: "inherit" });
+    expect(value.statusLineColor).toBe("warning");
     expect(value.hosts).toEqual({ "*.internal.test": { mode: "direct" } });
   });
 

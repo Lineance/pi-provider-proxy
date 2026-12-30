@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleCommand, parseArgs, parseRuleArgs } from "../src/extension/commands.js";
 import { ProxyRuntime } from "../src/extension/runtime.js";
@@ -19,6 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(agentDir, { recursive: true, force: true });
   delete process.env["PI_CODING_AGENT_DIR"];
   delete process.env["PI_PROVIDER_PROXY_DISABLE"];
@@ -333,6 +334,7 @@ describe("/proxy command", () => {
     await handleCommand(runtime, "status", ctx);
     const preview = ui.notifications.at(-1)?.message ?? "";
     expect(preview).toContain("status line: auto");
+    expect(preview).toContain("active color: accent");
     expect(preview).toContain("legacy direct-only visibility: off");
     expect(preview).toContain("preview: proxy: inactive");
     expect(preview).not.toContain("provider-a→");
@@ -352,6 +354,64 @@ describe("/proxy command", () => {
 
     await handleCommand(runtime, "status direct maybe", ctx);
     expect(ui.notifications.at(-1)?.type).toBe("error");
+  });
+
+  it("persists status colors, colors the footer but keeps diagnostics plain", async () => {
+    const runtime = await freshRuntime({});
+    vi.spyOn(runtime, "installState").mockReturnValue({
+      status: "installed",
+      undiciPath: "/example/undici/index.js",
+      affectsPi: true,
+    });
+    const { ctx, ui } = createFakeContext({
+      cwd: agentDir,
+      themeFg: (color, text) => `\u001b[${color}]${text}`,
+    });
+    await handleCommand(runtime, "status always", ctx);
+    await handleCommand(runtime, "status color success", ctx);
+    expect(runtime.config.statusLineColor).toBe("success");
+    expect(JSON.parse(readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8"))).toMatchObject({
+      statusLineColor: "success",
+    });
+    expect(ui.statuses.get("provider-proxy")).toBe("\u001b[success]proxy: active");
+    await handleCommand(runtime, "status", ctx);
+    expect(ui.notifications.at(-1)?.message).toContain("active color: success");
+    expect(ui.notifications.at(-1)?.message).not.toContain("\u001b");
+    await handleCommand(runtime, "status color text", ctx);
+    expect(ui.statuses.get("provider-proxy")).toBe("proxy: active");
+    await handleCommand(runtime, "off", ctx);
+    expect(ui.statuses.get("provider-proxy")).toBe("\u001b[dim]proxy: off");
+  });
+
+  it.each(["status color", "status color blue", "status color #00aaff", "status color accent extra"])(
+    "rejects %s without writing config",
+    async (command) => {
+      const runtime = await freshRuntime({});
+      const { ctx, ui } = createFakeContext({ cwd: agentDir });
+      await handleCommand(runtime, "status always", ctx);
+      const before = readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8");
+      await handleCommand(runtime, command, ctx);
+      expect(ui.notifications.at(-1)?.type).toBe("error");
+      expect(runtime.config.statusLineColor).toBe("accent");
+      expect(readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8")).toBe(before);
+    },
+  );
+
+  it("writes project-only colors without copying the global layer", async () => {
+    const runtime = await freshRuntime({});
+    const { ctx } = createFakeContext({ cwd: agentDir, projectTrusted: true });
+    await handleCommand(runtime, "project allow", ctx);
+    await handleCommand(runtime, "status color success", ctx);
+    const before = readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8");
+    await handleCommand(runtime, "status color muted --project", ctx);
+    expect(runtime.config.statusLineColor).toBe("muted");
+    expect(JSON.parse(readFileSync(join(agentDir, ".pi", "pi-provider-proxy.json"), "utf8"))).toEqual({
+      $schema: "https://unpkg.com/pi-provider-proxy/schema.json",
+      statusLineColor: "muted",
+    });
+    expect(readFileSync(join(agentDir, "pi-provider-proxy.json"), "utf8")).toBe(before);
+    await handleCommand(runtime, "reload", ctx);
+    expect(runtime.config.statusLineColor).toBe("muted");
   });
 
   it("shows the status-line mode in the overview", async () => {

@@ -1,10 +1,17 @@
 /** Minimal footer badge. Route details belong in /proxy, not the footer. */
+import type { StatusLineColor } from "../core/config.js";
 import type { ProxyRuntime } from "./runtime.js";
 
 const MAX_LENGTH = 96;
 
+export interface StatusLineTheme {
+  fg(color: StatusLineColor, text: string): string;
+}
+
 export interface StatusLineOptions {
   maxLength?: number | undefined;
+  /** Omit for plain diagnostics. Only the footer passes the host theme. */
+  theme?: StatusLineTheme | undefined;
 }
 
 export function renderStatusLine(runtime: ProxyRuntime, options: StatusLineOptions = {}): string {
@@ -37,5 +44,14 @@ export function renderStatusLine(runtime: ProxyRuntime, options: StatusLineOptio
   const text = `proxy: ${state}`;
   const maxLength = options.maxLength ?? MAX_LENGTH;
   if (maxLength <= 0) return "";
-  return text.length <= maxLength ? text : `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+  // Truncate visible text first, never an ANSI sequence produced by the theme.
+  const visible = text.length <= maxLength ? text : `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+  const color = state === "active" ? config.statusLineColor : state === "error" ? "error" : "dim";
+  if (color === "text" || options.theme === undefined) return visible;
+  try {
+    return options.theme.fg(color, visible);
+  } catch {
+    // A missing/unsupported theme must not hide a useful status badge.
+    return visible;
+  }
 }

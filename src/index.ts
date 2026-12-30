@@ -24,7 +24,7 @@ export default function piProviderProxy(api: ExtensionAPI): void {
 
   const setStatus = (ctx: ExtensionContext): void => {
     try {
-      ctx.ui.setStatus(STATUS_KEY, renderStatusLine(runtime) || undefined);
+      ctx.ui.setStatus(STATUS_KEY, renderStatusLine(runtime, { theme: ctx.ui.theme }) || undefined);
     } catch {
       // Status is cosmetic; never let it break a session.
     }
@@ -46,11 +46,13 @@ export default function piProviderProxy(api: ExtensionAPI): void {
   api.on("agent_start", async (_event, ctx) => {
     runtime.syncProviders(ctx);
     await runtime.ensureInstalled(ctx);
+    setStatus(ctx);
   });
 
   api.on("turn_start", async (_event, ctx) => {
     runtime.syncProviders(ctx);
     await runtime.ensureInstalled(ctx);
+    setStatus(ctx);
   });
 
   api.on("model_select", (_event, ctx) => {

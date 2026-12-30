@@ -96,9 +96,13 @@ describe("config schema", () => {
     };
     expect(schema.title).toContain("pi-provider-proxy");
     expect(Object.keys(schema.properties ?? {})).toEqual(
-      expect.arrayContaining(["enabled", "default", "providers", "hosts", "statusLine"]),
+      expect.arrayContaining(["enabled", "default", "providers", "hosts", "statusLine", "statusLineColor"]),
     );
     expect(schema.definitions?.["rule"]).toBeDefined();
+    expect(schema.properties?.["statusLineColor"]).toMatchObject({
+      enum: ["accent", "dim", "muted", "success", "warning", "error", "text"],
+      default: "accent",
+    });
   });
 });
 

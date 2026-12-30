@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { renderStatusLine } from "../src/extension/status.js";
 import type { ProxyRuntime } from "../src/extension/runtime.js";
 import type { InstallState } from "../src/core/install.js";
-import { DEFAULT_CONFIG, type Config, type RouteRule } from "../src/core/config.js";
+import { DEFAULT_CONFIG, STATUS_LINE_COLORS, type Config, type RouteRule } from "../src/core/config.js";
 
 const INSTALLED: InstallState = { status: "installed", undiciPath: "/x/undici/index.js", affectsPi: true };
 function runtime(config: Partial<Config> = {}, state: InstallState = INSTALLED): ProxyRuntime {
@@ -85,6 +85,71 @@ describe("minimal proxy footer", () => {
   it("still respects very narrow or zero-width rendering limits", () => {
     expect(renderStatusLine(runtime({ providers: proxied }), { maxLength: 8 })).toBe("proxy: …");
     expect(renderStatusLine(runtime({ providers: proxied }), { maxLength: 0 })).toBe("");
+  });
+
+  it("uses the accent theme token for active by default", () => {
+    const fg = vi.fn((color: string, text: string) => `[${color}]${text}`);
+    expect(renderStatusLine(runtime({ providers: proxied }), { theme: { fg } })).toBe(
+      "[accent]proxy: active",
+    );
+    expect(fg).toHaveBeenCalledExactlyOnceWith("accent", "proxy: active");
+  });
+
+  it.each(STATUS_LINE_COLORS)("supports active color %s without changing state colors", (color) => {
+    const fg = vi.fn((token: string, text: string) => `[${token}]${text}`);
+    const options = { theme: { fg } };
+    expect(renderStatusLine(runtime({ statusLine: "always", statusLineColor: color }), options)).toBe(
+      color === "text" ? "proxy: active" : `[${color}]proxy: active`,
+    );
+    if (color === "text") expect(fg).not.toHaveBeenCalled();
+    expect(renderStatusLine(runtime({ enabled: false, statusLineColor: color }), options)).toBe(
+      "[dim]proxy: off",
+    );
+    expect(
+      renderStatusLine(
+        runtime({ statusLine: "always", statusLineColor: color }, { status: "disabled", reason: "disabled" }),
+        options,
+      ),
+    ).toBe("[dim]proxy: inactive");
+    expect(
+      renderStatusLine(
+        runtime({ statusLineColor: color }, { status: "failed", reason: "failure", attempts: [] }),
+        options,
+      ),
+    ).toBe("[error]proxy: error");
+  });
+
+  it("does not color hidden or zero-width badges", () => {
+    const fg = vi.fn((_color: string, text: string) => text);
+    expect(renderStatusLine(runtime(), { theme: { fg } })).toBe("");
+    expect(renderStatusLine(runtime({ statusLine: "off", enabled: false }), { theme: { fg } })).toBe("");
+    expect(renderStatusLine(runtime({ statusLine: "always" }), { theme: { fg }, maxLength: 0 })).toBe("");
+    expect(fg).not.toHaveBeenCalled();
+  });
+
+  it("truncates visible text before adding intact ANSI color sequences", () => {
+    const fg = vi.fn((_color: string, text: string) => `\u001b[94m${text}\u001b[39m`);
+    expect(renderStatusLine(runtime({ statusLine: "always" }), { theme: { fg }, maxLength: 8 })).toBe(
+      "\u001b[94mproxy: …\u001b[39m",
+    );
+    expect(fg).toHaveBeenCalledExactlyOnceWith("accent", "proxy: …");
+  });
+
+  it("falls back to plain text if theme coloring fails", () => {
+    const fg = () => {
+      throw new Error("theme unavailable");
+    };
+    expect(renderStatusLine(runtime({ statusLine: "always" }), { theme: { fg } })).toBe("proxy: active");
+  });
+
+  it("uses the current theme at each render rather than caching colored text", () => {
+    let palette = "first";
+    const theme = { fg: (_color: string, text: string) => `${palette}:${text}` };
+    const state = runtime({ statusLine: "always" });
+    expect(renderStatusLine(state, { theme })).toBe("first:proxy: active");
+    palette = "second";
+    expect(renderStatusLine(state, { theme })).toBe("second:proxy: active");
+    expect(renderStatusLine(state)).toBe("proxy: active");
   });
 
   it("never adds a placeholder port for an incomplete proxy rule", () => {

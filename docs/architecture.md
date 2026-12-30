@@ -165,7 +165,10 @@ this retires actual cached Codex sockets rather than an unrelated duplicate modu
 
 If a host lacks that cleanup API after sessions have been used, the change is refused with a restart
 instruction. Owned Node agents are retired, generation advances, and subsequent calls receive a new
-policy snapshot. Cosmetic status changes do not invalidate sessions. Operators must serialize
+policy snapshot. Cosmetic status changes do not invalidate sessions. `statusLineColor` selects a Pi
+foreground theme token only for the active footer badge (default `accent`); off/inactive always use
+`dim` and errors always use `error`. The footer receives the live host theme, while command previews
+remain plain text. Visible text is truncated before theme ANSI codes are applied. Operators must serialize
 out-of-band provider calls and routing changes themselves; this extension does not freeze arbitrary
 other extensions or processes.
 

@@ -2,10 +2,11 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import piProviderProxy from "../src/index.js";
+import { ProxyRuntime } from "../src/extension/runtime.js";
 import { createFakeApi, createFakeContext, modelsFor } from "./fixtures/fake-pi.js";
 
 let agentDir: string;
@@ -17,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(agentDir, { recursive: true, force: true });
   delete process.env["PI_CODING_AGENT_DIR"];
   delete process.env["PI_PROVIDER_PROXY_DISABLE"];
@@ -79,6 +81,32 @@ describe("extension entry point", () => {
     await fire(fake.handlers, "session_start", ctx);
     // The escape hatch disables installation, so the badge must not claim active.
     expect(ui.statuses.get("provider-proxy")).toBe("proxy: inactive");
+    expect(ui.themeCalls).toContainEqual({ color: "dim", text: "proxy: inactive" });
+  });
+
+  it("colors active with accent and refreshes from the live theme at agent/turn boundaries", async () => {
+    vi.spyOn(ProxyRuntime.prototype, "installState").mockReturnValue({
+      status: "installed",
+      undiciPath: "/example/undici/index.js",
+      affectsPi: true,
+    });
+    writeFileSync(join(agentDir, "pi-provider-proxy.json"), JSON.stringify({ statusLine: "always" }));
+    let palette = "first";
+    const fake = createFakeApi();
+    piProviderProxy(fake.api);
+    const { ctx, ui } = createFakeContext({
+      cwd: agentDir,
+      themeFg: (color, text) => `${palette}:${color}:${text}`,
+    });
+    await fire(fake.handlers, "session_start", ctx);
+    expect(ui.statuses.get("provider-proxy")).toBe("first:accent:proxy: active");
+    palette = "second";
+    await fire(fake.handlers, "agent_start", ctx);
+    expect(ui.statuses.get("provider-proxy")).toBe("second:accent:proxy: active");
+    palette = "third";
+    await fire(fake.handlers, "turn_start", ctx);
+    expect(ui.statuses.get("provider-proxy")).toBe("third:accent:proxy: active");
+    await fire(fake.handlers, "session_shutdown", ctx);
   });
 
   it("warns once about config problems", async () => {

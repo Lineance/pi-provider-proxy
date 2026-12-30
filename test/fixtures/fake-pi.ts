@@ -16,6 +16,7 @@ export interface NotifyRecord {
 export interface FakeUi {
   notifications: NotifyRecord[];
   statuses: Map<string, string | undefined>;
+  themeCalls: { color: string; text: string }[];
 }
 
 export interface FakeContextOptions {
@@ -23,6 +24,7 @@ export interface FakeContextOptions {
   models?: readonly { provider: string; baseUrl: string; api?: string; type?: string }[];
   providers?: Record<string, unknown>;
   projectTrusted?: boolean;
+  themeFg?: (color: string, text: string) => string;
 }
 
 export function createFakeContext(options: FakeContextOptions = {}): {
@@ -31,8 +33,15 @@ export function createFakeContext(options: FakeContextOptions = {}): {
 } {
   const notifications: NotifyRecord[] = [];
   const statuses = new Map<string, string | undefined>();
+  const themeCalls: { color: string; text: string }[] = [];
 
   const ui = {
+    theme: {
+      fg: (color: string, text: string) => {
+        themeCalls.push({ color, text });
+        return options.themeFg?.(color, text) ?? text;
+      },
+    },
     notify: (message: string, type = "info") => {
       notifications.push({ message, type });
     },
@@ -64,7 +73,7 @@ export function createFakeContext(options: FakeContextOptions = {}): {
 
   return {
     ctx: context as unknown as ExtensionContext,
-    ui: { notifications, statuses },
+    ui: { notifications, statuses, themeCalls },
   };
 }
 
