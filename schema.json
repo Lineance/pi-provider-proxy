@@ -42,12 +42,28 @@
     "statusLine": {
       "enum": ["auto", "always", "off"],
       "default": "auto",
-      "description": "Footer status line: auto shows it only when explicit provider rules exist."
+      "description": "Minimal footer badge (proxy: active/off/error/inactive). auto shows it when proxy rules exist, the extension is off or installation failed."
     },
     "statusLineShowDirect": {
       "type": "boolean",
       "default": false,
-      "description": "Also list direct/inherit rules in the footer status line. Off by default: only providers routed through a proxy are advertised."
+      "description": "Legacy option: also show the minimal badge for explicit direct/inherit-only rules in auto mode. Never lists route details."
+    },
+    "failureMode": {
+      "enum": ["compat", "strict"],
+      "default": "compat",
+      "description": "Strict blocks ambiguous unscoped routes and routing/agent setup failures on intercepted paths. It is not a process-wide network sandbox."
+    },
+    "nodeHttp": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt in to a reversible, provider-scoped node:http/https bridge for SDK credential clients such as Google ADC. Unscoped calls are unchanged."
+    },
+    "operations": {
+      "type": "object",
+      "default": {},
+      "description": "Per-provider operation overrides. Host rules and the private-host guard still take precedence.",
+      "additionalProperties": { "$ref": "#/definitions/operationRules" }
     },
     "projectAccess": {
       "type": "object",
@@ -59,6 +75,19 @@
     }
   },
   "definitions": {
+    "operationRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat": { "$ref": "#/definitions/rule" },
+        "image": { "$ref": "#/definitions/rule" },
+        "classifier": { "$ref": "#/definitions/rule" },
+        "deferred": { "$ref": "#/definitions/rule" },
+        "auth": { "$ref": "#/definitions/rule" },
+        "discovery": { "$ref": "#/definitions/rule" },
+        "probe": { "$ref": "#/definitions/rule" }
+      }
+    },
     "rule": {
       "oneOf": [
         {

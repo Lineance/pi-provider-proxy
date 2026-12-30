@@ -46,6 +46,31 @@ describe("DispatcherInstaller", () => {
     expect(fake.globalDispatcher()).not.toBe(fake.inherit);
   });
 
+  it("creates an inherit baseline when a fresh undici has no global dispatcher", async () => {
+    const fake = createFakeUndici();
+    fake.module.getGlobalDispatcher = vi
+      .fn()
+      .mockReturnValueOnce(undefined)
+      .mockImplementation(() => fake.globalDispatcher());
+    const { installer } = createInstaller({ fake });
+    expect((await installer.ensure()).status).toBe("installed");
+    expect(fake.agents[0]?.kind).toBe("agent");
+    await installer.uninstall();
+  });
+
+  it("rebuilds owned agents after timeout tuning changes", async () => {
+    const fake = createFakeUndici();
+    const { installer } = createInstaller({ fake });
+    await installer.ensure();
+    const first = fake.globalDispatcher();
+    installer.setTuning({ headersTimeoutMs: 123, bodyTimeoutMs: 456 });
+    await installer.ensure();
+    expect(fake.globalDispatcher()).not.toBe(first);
+    fake.globalDispatcher().dispatch({ origin: "https://api.test" }, {});
+    expect(fake.agents.at(-1)?.options["headersTimeout"]).toBe(123);
+    await installer.uninstall();
+  });
+
   it("is idempotent on repeated ensure() calls", async () => {
     const fake = createFakeUndici();
     const { installer } = createInstaller({ fake });

@@ -48,6 +48,7 @@ describe("extension entry point", () => {
       "model_select",
       "session_shutdown",
       "session_start",
+      "turn_start",
     ]);
   });
 
@@ -65,7 +66,7 @@ describe("extension entry point", () => {
     expect(ui.notifications).toEqual([]);
   });
 
-  it("summarises explicit rules in the footer status", async () => {
+  it("shows a minimal inactive badge when dispatcher installation is disabled", async () => {
     writeFileSync(
       join(agentDir, "pi-provider-proxy.json"),
       JSON.stringify({ providers: { "provider-a": "proxy", "provider-b": "direct" } }),
@@ -76,8 +77,8 @@ describe("extension entry point", () => {
     const { ctx, ui } = createFakeContext({ models: MODELS, cwd: agentDir });
 
     await fire(fake.handlers, "session_start", ctx);
-    // direct rules are hidden by default: only the proxied provider is advertised
-    expect(ui.statuses.get("provider-proxy")).toBe("proxy · provider-a→p:?");
+    // The escape hatch disables installation, so the badge must not claim active.
+    expect(ui.statuses.get("provider-proxy")).toBe("proxy: inactive");
   });
 
   it("warns once about config problems", async () => {

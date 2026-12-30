@@ -1,7 +1,7 @@
 {
   "name": "pi-provider-proxy",
-  "version": "0.2.0",
-  "description": "Per-provider HTTP proxy routing for pi. Turn a proxy on or off for each provider (and pick a different proxy per provider) at runtime, without touching pi's global httpProxy.",
+  "version": "0.3.0",
+  "description": "Provider-scoped proxy routing for pi: HTTP/SSE, WebSocket, SDK calls, authentication and model discovery, with explicit coverage diagnostics.",
   "keywords": [
     "pi-package",
     "pi-extension",
@@ -15,7 +15,7 @@
   "author": "Jerry",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -51,6 +51,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:runtime": "node scripts/runtime-smoke.mjs",
+    "test:pi": "node scripts/pi-smoke.mjs",
+    "test:standalone": "node scripts/standalone-smoke.mjs",
     "check:pkg": "node scripts/check-pkg.mjs",
     "check:size": "node scripts/check-size.mjs",
     "verify": "npm run typecheck && npm run lint && npm run format:check && npm run test:coverage && npm run build && npm run check:pkg && npm run check:size",
@@ -58,14 +61,20 @@
     "prepare": "husky"
   },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
     "@earendil-works/pi-coding-agent": {
       "optional": true
     }
   },
   "dependencies": {
+    "http-proxy-agent": "^9.1.1",
+    "https-proxy-agent": "^9.1.2",
     "undici": "^8.12.3"
   },
   "devDependencies": {
@@ -75,17 +84,21 @@
     "@earendil-works/pi-coding-agent": "^1.12.0",
     "@eslint/js": "^9.27.0",
     "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^5.1.0",
     "eslint": "^9.27.0",
     "eslint-config-prettier": "^10.1.0",
+    "gaxios": "^8.4.0",
     "globals": "^16.1.0",
     "husky": "^9.1.7",
     "lint-staged": "^16.0.0",
     "prettier": "^3.5.3",
     "publint": "^0.3.12",
+    "selfsigned": "^5.5.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.32.0",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "ws": "^8.23.4"
   },
   "lint-staged": {
     "*.{ts,mjs,js}": [

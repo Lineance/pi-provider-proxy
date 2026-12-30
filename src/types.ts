@@ -32,8 +32,11 @@ export interface UndiciModule {
   Dispatcher: DispatcherConstructor;
   Agent: DispatcherConstructor;
   ProxyAgent: ProxyAgentConstructor;
-  getGlobalDispatcher(): Dispatcher;
+  getGlobalDispatcher(): Dispatcher | undefined;
   setGlobalDispatcher(dispatcher: Dispatcher): void;
+  WebSocket?: unknown;
+  fetch?: typeof globalThis.fetch;
+  Request?: typeof Request;
 }
 
 /** Result of resolving pi's own undici instance. */
@@ -42,8 +45,8 @@ export interface UndiciResolution {
   /** File URL the module was loaded from. */
   path: string;
   /**
-   * True when a process-wide dispatcher is already installed, so pi's fetcher
-   * consults the dispatcher slot this extension replaces.
+   * True when a process-wide dispatcher was already installed. This alone does
+   * not prove that the host's native fetch uses undici; the scoped bridge covers it.
    */
   affectsPi: boolean;
 }

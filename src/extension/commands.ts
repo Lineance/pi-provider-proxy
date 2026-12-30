@@ -10,6 +10,7 @@ import { describeRule, formatRoute, matchesPattern, normalizeHost } from "../cor
 import { validateProxyUrl, type RouteRule } from "../core/config.js";
 import { formatProbeResult } from "../core/probe.js";
 import { renderStatusLine } from "./status.js";
+import { OPERATIONS, type Operation } from "../core/context.js";
 import type { ConfigTarget, ProxyRuntime } from "./runtime.js";
 
 export const COMMAND_NAME = "proxy";
@@ -25,14 +26,19 @@ const USAGE = [
   "  /proxy host <host> <mode> [url]   rule for a raw host (escape hatch)",
   "  /proxy test <provider>        dial the provider baseUrl through the active route",
   "  /proxy why <host|provider>    explain which rule wins",
-  "  /proxy stats                  counters since install",
+  "  /proxy stats                  counters + recent routing metadata",
+  "  /proxy coverage [provider]    interception status and known limitations",
+  "  /proxy policy compat|strict   local routing failure policy",
+  "  /proxy adapter node-http on|off   opt-in scoped HTTP(S) SDK bridge",
+  "  /proxy operation <provider> <operation> <mode|clear> [url]",
+  "  /proxy test <provider> websocket <ws(s)://url>   unauthenticated handshake only",
   "  /proxy project                project-layer status for this directory",
   "  /proxy project allow          enable this project's .pi proxy config (recorded in the global config)",
   "  /proxy project deny           never load this project's proxy config",
   "  /proxy project clear          forget the decision for this directory",
   "  /proxy status                 show status-line settings + preview",
   "  /proxy status auto|always|off  when the footer line is rendered",
-  "  /proxy status direct on|off   also list direct rules in the footer",
+  "  /proxy status direct on|off   legacy: allow the minimal badge for direct-only rules",
   "  append --project to write <cwd>/.pi/pi-provider-proxy.json instead of the global file",
 ].join("\n");
 
@@ -90,6 +96,10 @@ export function registerProxyCommand(api: ExtensionAPI, runtime: ProxyRuntime): 
         "off",
         "reload",
         "stats",
+        "coverage",
+        "policy",
+        "adapter",
+        "operation",
         "status",
         "default",
         "host",
@@ -118,6 +128,7 @@ export async function handleCommand(
   const [first, ...rest] = positional;
 
   try {
+    runtime.syncProviders(ctx);
     switch (first) {
       case undefined:
         ctx.ui.notify(renderOverview(runtime), "info");
@@ -128,6 +139,7 @@ export async function handleCommand(
       case "on":
       case "off": {
         runtime.setEnabled(first === "on", target);
+        await runtime.ensureInstalled(ctx);
         ctx.ui.notify(
           `pi-provider-proxy: ${first === "on" ? "enabled" : "disabled"} (saved to ${target} config)\n${renderStatusLine(runtime)}`,
           "info",
@@ -142,7 +154,44 @@ export async function handleCommand(
         return;
       }
       case "stats": {
-        ctx.ui.notify(`pi-provider-proxy: ${runtime.stats.summary()}`, "info");
+        const recent = [...runtime.stats.lastRoutes.values()].map(
+          (entry) =>
+            `${entry.host}: ${entry.kind}; provider=${entry.provider ?? "unscoped"}; operation=${entry.operation ?? "unknown"}; adapter=${entry.transport ?? "undici"}`,
+        );
+        ctx.ui.notify([`pi-provider-proxy: ${runtime.stats.summary()}`, ...recent].join("\n"), "info");
+        return;
+      }
+      case "coverage": {
+        ctx.ui.notify(runtime.capabilities(rest[0]).join("\n"), "info");
+        return;
+      }
+      case "policy": {
+        if (rest[0] !== "compat" && rest[0] !== "strict")
+          throw new Error("usage: /proxy policy compat|strict");
+        runtime.setFailureMode(rest[0], target);
+        ctx.ui.notify(`failure policy: ${rest[0]} (intercepted paths only; not a network sandbox)`, "info");
+        return;
+      }
+      case "adapter": {
+        if (rest[0] !== "node-http" || (rest[1] !== "on" && rest[1] !== "off"))
+          throw new Error("usage: /proxy adapter node-http on|off");
+        runtime.setNodeHttp(rest[1] === "on", target);
+        await runtime.ensureInstalled(ctx);
+        ctx.ui.notify(runtime.capabilities().slice(0, 5).join("\n"), "info");
+        return;
+      }
+      case "operation": {
+        const [provider, operation, ...ruleArgs] = rest;
+        if (!provider || !isOperation(operation))
+          throw new Error(`usage: /proxy operation <provider> <${OPERATIONS.join("|")}> <mode|clear> [url]`);
+        if (ruleArgs[0] === "clear" && ruleArgs.length === 1)
+          runtime.setOperationRule(provider, operation, undefined, target);
+        else {
+          const parsed = parseRuleArgs(ruleArgs);
+          if (!parsed.rule) throw new Error(parsed.error ?? "invalid operation rule");
+          runtime.setOperationRule(provider, operation, parsed.rule, target);
+        }
+        ctx.ui.notify(`operation rule saved: ${provider}/${operation}`, "info");
         return;
       }
       case "status": {
@@ -169,11 +218,20 @@ export async function handleCommand(
         return;
       }
       case "test": {
+        if (rest[1] === "websocket") {
+          if (!rest[0] || !rest[2] || rest.length !== 3)
+            throw new Error("usage: /proxy test <provider> websocket <ws(s)://url>");
+          const result = await runtime.probeWebSocket(rest[0], rest[2]);
+          ctx.ui.notify(formatProbeResult(result), result.ok ? "info" : "warning");
+          return;
+        }
+        if (rest.length > 1) throw new Error("usage: /proxy test <provider> [websocket <url>]");
         await handleTest(runtime, rest[0], ctx);
         return;
       }
       case "why": {
-        handleWhy(runtime, rest[0], ctx);
+        if (rest[1] !== undefined && !isOperation(rest[1])) throw new Error("unknown operation");
+        handleWhy(runtime, rest[0], ctx, rest[1]);
         return;
       }
       default: {
@@ -336,7 +394,7 @@ function handleStatus(
     ctx.ui.notify(
       [
         `pi-provider-proxy status line: ${config.statusLine}`,
-        `direct rules shown: ${config.statusLineShowDirect ? "yes" : "no"}`,
+        `legacy direct-only visibility: ${config.statusLineShowDirect ? "on" : "off"}`,
         `preview: ${preview}`,
       ].join("\n"),
       "info",
@@ -352,7 +410,7 @@ function handleStatus(
     }
     runtime.setStatusLine(config.statusLine, toggle === "on", target);
     ctx.ui.notify(
-      `pi-provider-proxy: direct rules in footer → ${toggle === "on" ? "shown" : "hidden"}\n${renderStatusLine(runtime) || "(hidden)"}`,
+      `pi-provider-proxy: legacy direct-only visibility → ${toggle}; footer stays minimal\n${renderStatusLine(runtime) || "(hidden)"}`,
       "info",
     );
     updateStatus(ctx, runtime);
@@ -390,7 +448,12 @@ async function handleTest(
   }
 }
 
-function handleWhy(runtime: ProxyRuntime, target: string | undefined, ctx: ExtensionContext): void {
+function handleWhy(
+  runtime: ProxyRuntime,
+  target: string | undefined,
+  ctx: ExtensionContext,
+  operation?: Operation,
+): void {
   if (target === undefined) {
     ctx.ui.notify("pi-provider-proxy: /proxy why <host|provider>", "error");
     return;
@@ -398,7 +461,7 @@ function handleWhy(runtime: ProxyRuntime, target: string | undefined, ctx: Exten
   const asProvider = runtime.providerHosts(target);
   if (asProvider.length > 0) {
     const lines = [`provider: ${target}`, `hosts: ${asProvider.join(", ")}`];
-    for (const host of asProvider) lines.push("", ...runtime.explain(host));
+    for (const host of asProvider) lines.push("", ...runtime.explain(host, target, operation ?? "chat"));
     ctx.ui.notify(lines.join("\n"), "info");
     return;
   }
@@ -422,7 +485,10 @@ function renderOverview(runtime: ProxyRuntime): string {
   );
   lines.push(`default: ${describeRule(runtime.config.default)}`);
   lines.push(
-    `status line: ${runtime.config.statusLine}${runtime.config.statusLineShowDirect ? " (direct rules shown)" : " (direct rules hidden)"}`,
+    `failure policy: ${runtime.config.failureMode}; /proxy coverage for actual interception and limits`,
+  );
+  lines.push(
+    `status line: ${runtime.config.statusLine} (minimal; legacy direct-only visibility: ${runtime.config.statusLineShowDirect ? "on" : "off"})`,
   );
   lines.push(
     `config: ${shortenPath(paths.global)}${paths.projectLoaded ? ` + ${shortenPath(paths.project)}` : ""}`,
@@ -491,7 +557,7 @@ function renderProviderDetail(runtime: ProxyRuntime, provider: string): string {
     return `pi-provider-proxy: unknown provider "${provider}"\nknown: ${[...runtime.knownProviders.keys()].join(", ") || "(none)"}`;
   }
   const lines = [`provider: ${provider}`, `hosts: ${hosts.join(", ")}`];
-  for (const host of hosts) lines.push("", ...runtime.explain(host));
+  for (const host of hosts) lines.push("", ...runtime.explain(host, provider, "chat"));
   return lines.join("\n");
 }
 
@@ -509,6 +575,10 @@ function updateStatus(ctx: ExtensionContext, runtime: ProxyRuntime): void {
   } catch {
     // Status rendering must never break a command.
   }
+}
+
+function isOperation(value: string | undefined): value is Operation {
+  return value !== undefined && (OPERATIONS as readonly string[]).includes(value);
 }
 
 function shortenPath(path: string): string {

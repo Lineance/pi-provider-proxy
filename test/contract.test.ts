@@ -19,7 +19,7 @@ function walk(dir: string, files: string[] = []): string[] {
 }
 
 describe("dependency policy", () => {
-  it("declares only undici at runtime and pi as a peer", () => {
+  it("declares the dispatcher and scoped HTTP bridge dependencies, and pi as a peer", () => {
     const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
@@ -28,7 +28,11 @@ describe("dependency policy", () => {
     // pi 1.6+ is a standalone Bun binary: its undici is embedded in the
     // executable, so the extension ships one and shares the process-wide
     // dispatcher slot through undici's `Symbol.for()` keys.
-    expect(Object.keys(manifest.dependencies ?? {})).toEqual(["undici"]);
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual([
+      "http-proxy-agent",
+      "https-proxy-agent",
+      "undici",
+    ]);
     expect(manifest.peerDependencies?.["@earendil-works/pi-coding-agent"]).toBe("*");
   });
 
@@ -44,6 +48,9 @@ describe("dependency policy", () => {
     const allowedHost = new Set([
       "@earendil-works/pi-coding-agent",
       "@earendil-works/pi-ai",
+      "@earendil-works/pi-ai/providers/all",
+      "http-proxy-agent",
+      "https-proxy-agent",
       "@earendil-works/pi-agent-core",
       "@earendil-works/pi-tui",
       "typebox",

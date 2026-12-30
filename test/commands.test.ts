@@ -76,7 +76,12 @@ describe("/proxy command", () => {
       "provider-a": "https://api.example.com",
       "provider-b": "https://api.example.net/v1",
     });
-    const { ctx, ui } = createFakeContext({ models: modelsFor({ "provider-a": "https://api.example.com" }) });
+    const { ctx, ui } = createFakeContext({
+      models: modelsFor({
+        "provider-a": "https://api.example.com",
+        "provider-b": "https://api.example.net/v1",
+      }),
+    });
 
     await handleCommand(runtime, "", ctx);
 
@@ -114,7 +119,7 @@ describe("/proxy command", () => {
 
     await handleCommand(runtime, "off", ctx);
     expect(runtime.config.enabled).toBe(false);
-    expect(ui.statuses.get("provider-proxy")).toContain("proxy off");
+    expect(ui.statuses.get("provider-proxy")).toBe("proxy: off");
 
     await handleCommand(runtime, "on", ctx);
     expect(runtime.config.enabled).toBe(true);
@@ -328,8 +333,9 @@ describe("/proxy command", () => {
     await handleCommand(runtime, "status", ctx);
     const preview = ui.notifications.at(-1)?.message ?? "";
     expect(preview).toContain("status line: auto");
-    expect(preview).toContain("direct rules shown: no");
-    expect(preview).toContain("provider-a→p:7890");
+    expect(preview).toContain("legacy direct-only visibility: off");
+    expect(preview).toContain("preview: proxy: inactive");
+    expect(preview).not.toContain("provider-a→");
 
     await handleCommand(runtime, "status always", ctx);
     expect(runtime.config.statusLine).toBe("always");
@@ -352,7 +358,9 @@ describe("/proxy command", () => {
     const runtime = await freshRuntime({ "provider-a": "https://api.example.com" });
     const { ctx, ui } = createFakeContext({ models: modelsFor({ "provider-a": "https://api.example.com" }) });
     await handleCommand(runtime, "", ctx);
-    expect(ui.notifications.at(-1)?.message).toContain("status line: auto (direct rules hidden)");
+    expect(ui.notifications.at(-1)?.message).toContain(
+      "status line: auto (minimal; legacy direct-only visibility: off)",
+    );
   });
 
   it("sets the default rule", async () => {

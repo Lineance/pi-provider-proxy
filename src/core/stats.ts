@@ -1,5 +1,6 @@
 import type { Route } from "./resolve.js";
 import { redactProxyUrl } from "./config.js";
+import { currentScope } from "./context.js";
 
 export type RouteKind = Route["kind"];
 
@@ -8,6 +9,9 @@ export interface LastRouteEntry {
   kind: RouteKind;
   detail: string;
   at: number;
+  provider?: string;
+  operation?: string;
+  transport?: string;
 }
 
 const MAX_TRACKED_HOSTS = 128;
@@ -21,13 +25,22 @@ export class ProxyStats {
 
   readonly lastRoutes = new Map<string, LastRouteEntry>();
 
-  record(host: string, route: Route): void {
+  record(host: string, route: Route, transport = "undici"): void {
     this[route.kind] += 1;
     // Redacted: the detail line is printed by diagnostics and must not leak
     // proxy credentials.
     const detail = route.kind === "proxy" ? redactProxyUrl(route.url) : route.reason;
     this.lastRoutes.delete(host);
-    this.lastRoutes.set(host, { host, kind: route.kind, detail, at: Date.now() });
+    const scope = currentScope();
+    scope?.observations?.add(transport);
+    this.lastRoutes.set(host, {
+      host,
+      kind: route.kind,
+      detail,
+      at: Date.now(),
+      transport,
+      ...(scope ? { provider: scope.provider, operation: scope.operation } : {}),
+    });
     if (this.lastRoutes.size > MAX_TRACKED_HOSTS) {
       const oldest = this.lastRoutes.keys().next();
       if (!oldest.done) this.lastRoutes.delete(oldest.value);

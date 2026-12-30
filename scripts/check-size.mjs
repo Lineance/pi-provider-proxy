@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const MAX_TARBALL_BYTES = 200 * 1024;
-const MAX_FILES = 90;
+const MAX_FILES = 140;
 
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 
@@ -77,12 +77,15 @@ for (const required of [
   if (!files.includes(required)) fail(`${required} is missing from the tarball — run npm run build first`);
 }
 
-// One runtime dependency is expected: `undici`, loaded only when pi's own copy
-// cannot be reached (pi 1.6+ standalone binary). Anything else is a mistake.
+// Dispatcher fallback plus the two explicitly declared scoped HTTP bridge agents.
+// Host Pi packages must remain peers, never bundled runtime dependencies.
 const runtimeDependencies = Object.keys(manifest.dependencies ?? {});
-const unexpected = runtimeDependencies.filter((name) => name !== "undici");
+const allowedDependencies = new Set(["undici", "http-proxy-agent", "https-proxy-agent"]);
+const unexpected = runtimeDependencies.filter((name) => !allowedDependencies.has(name));
 if (unexpected.length > 0) {
-  fail(`unexpected runtime dependencies: ${unexpected.join(", ")} (only undici is allowed)`);
+  fail(
+    `unexpected runtime dependencies: ${unexpected.join(", ")} (only dispatcher/HTTP bridge dependencies are allowed)`,
+  );
 }
 
 const distFiles = readdirSync(join("dist")).length;

@@ -11,12 +11,17 @@ import { normalizeHost } from "./resolve.js";
 export interface ProviderModelLike {
   provider?: string | undefined;
   baseUrl?: string | undefined;
+  api?: string | undefined;
+  type?: string | undefined;
 }
 
 export interface ProviderIndex {
   /** host → every provider that uses it, in registry order. */
   hostToProviders: Map<string, string[]>;
   providerHosts: Map<string, string[]>;
+  providerUrls: Map<string, string[]>;
+  providerApis: Map<string, string[]>;
+  providerTypes: Map<string, string[]>;
   /** host → all providers that claim it (length > 1 means a real conflict). */
   conflicts: Map<string, string[]>;
 }
@@ -37,6 +42,14 @@ function hostOf(baseUrl: string | undefined): string | undefined {
 export function buildProviderIndex(models: readonly ProviderModelLike[]): ProviderIndex {
   const hostToProviders = new Map<string, string[]>();
   const providerHosts = new Map<string, string[]>();
+  const providerUrls = new Map<string, string[]>();
+  const providerApis = new Map<string, string[]>();
+  const providerTypes = new Map<string, string[]>();
+  const add = (map: Map<string, string[]>, provider: string, value: string): void => {
+    const entries = map.get(provider) ?? [];
+    if (!entries.includes(value)) entries.push(value);
+    map.set(provider, entries);
+  };
 
   const claim = (host: string, provider: string): void => {
     const owners = hostToProviders.get(host);
@@ -59,6 +72,9 @@ export function buildProviderIndex(models: readonly ProviderModelLike[]): Provid
     const provider = model.provider;
     if (host === undefined || provider === undefined || provider === "") continue;
     claim(host, provider);
+    if (model.baseUrl !== undefined) add(providerUrls, provider, model.baseUrl);
+    if (model.api !== undefined) add(providerApis, provider, model.api);
+    add(providerTypes, provider, model.type ?? "chat");
   }
 
   const conflicts = new Map<string, string[]>();
@@ -66,7 +82,7 @@ export function buildProviderIndex(models: readonly ProviderModelLike[]): Provid
     if (owners.length > 1) conflicts.set(host, [...owners]);
   }
 
-  return { hostToProviders, providerHosts, conflicts };
+  return { hostToProviders, providerHosts, providerUrls, providerApis, providerTypes, conflicts };
 }
 
 /** List known provider ids, sorted, for `/proxy` output and completions. */

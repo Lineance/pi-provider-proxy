@@ -9,6 +9,10 @@
 export type ProviderMode = "inherit" | "direct" | "proxy";
 
 export type StatusLineMode = "auto" | "always" | "off";
+export type FailureMode = "compat" | "strict";
+export type OperationRules = Partial<
+  Record<"chat" | "image" | "classifier" | "deferred" | "auth" | "discovery" | "probe", RouteRule>
+>;
 
 /** Whether a project directory may load its own config layer. */
 export type ProjectAccess = "allow" | "deny";
@@ -28,10 +32,15 @@ export interface Config {
   hosts: Record<string, RouteRule>;
   loopbackAlwaysDirect: boolean;
   statusLine: StatusLineMode;
-  /** Show `direct`/`inherit` rules in the footer. Off by default. */
+  /** Legacy auto-visibility trigger for direct/inherit rules; the footer stays minimal. */
   statusLineShowDirect: boolean;
   /** Project directories allowed/denied to load their own layer. Global layer only. */
   projectAccess: Record<string, ProjectAccess>;
+  /** strict rejects ambiguous routes and local routing/agent failures. Not a network sandbox. */
+  failureMode: FailureMode;
+  /** Opt-in bridge for scoped node:http(s) clients such as Google ADC. */
+  nodeHttp: boolean;
+  operations: Record<string, OperationRules>;
 }
 
 /** Layer value: what a single config file says, before defaults. */
@@ -44,6 +53,9 @@ export interface RawConfig {
   statusLine?: StatusLineMode;
   statusLineShowDirect?: boolean;
   projectAccess?: Record<string, ProjectAccess>;
+  failureMode?: FailureMode;
+  nodeHttp?: boolean;
+  operations?: Record<string, OperationRules>;
 }
 
 /** A validation problem, addressed at its JSON path. */
@@ -67,6 +79,9 @@ export const DEFAULT_CONFIG: Config = {
   statusLine: "auto",
   statusLineShowDirect: false,
   projectAccess: {},
+  failureMode: "compat",
+  nodeHttp: false,
+  operations: {},
 };
 
 const MODES: readonly ProviderMode[] = ["inherit", "direct", "proxy"];
@@ -82,6 +97,9 @@ const TOP_LEVEL_KEYS = new Set([
   "statusLine",
   "statusLineShowDirect",
   "projectAccess",
+  "failureMode",
+  "nodeHttp",
+  "operations",
 ]);
 
 const RULE_KEYS = new Set(["mode", "proxy"]);
@@ -100,7 +118,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /**
  * Validate a proxy URL.
  *
- * undici's `ProxyAgent` supports `http:` and `https:` proxies only. Clash /
+ * All adapters in this extension support HTTP(S) proxies. Clash /
  * mihomo `mixed-port` speaks HTTP, so this covers the common local setup while
  * failing loudly (instead of silently) for `socks5://`.
  */
@@ -114,7 +132,7 @@ export function validateProxyUrl(value: string): string | undefined {
     return `invalid URL: ${redactProxyUrl(value)}`;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return `unsupported protocol ${parsed.protocol} — undici supports http:// and https:// proxies only; use your client's mixed/HTTP port (e.g. Clash mihomo mixed-port 7890)`;
+    return `unsupported protocol ${parsed.protocol} — this extension supports http:// and https:// proxies only; use your client's mixed/HTTP port (e.g. Clash mihomo mixed-port 7890)`;
   }
   if (!parsed.hostname) return "proxy URL has no host";
   return undefined;
@@ -295,6 +313,45 @@ export function parseConfigLayer(
     }
   }
 
+  if (raw["failureMode"] !== undefined) {
+    if (raw["failureMode"] === "compat" || raw["failureMode"] === "strict")
+      value.failureMode = raw["failureMode"];
+    else issues.push({ path: "failureMode", message: "expected compat or strict" });
+  }
+  if (raw["nodeHttp"] !== undefined) {
+    if (typeof raw["nodeHttp"] === "boolean") value.nodeHttp = raw["nodeHttp"];
+    else issues.push({ path: "nodeHttp", message: "expected a boolean" });
+  }
+  if (raw["operations"] !== undefined) {
+    const operations: Record<string, OperationRules> = {};
+    if (!isPlainObject(raw["operations"]))
+      issues.push({ path: "operations", message: "expected provider → operation → rule" });
+    else
+      for (const [provider, entries] of Object.entries(raw["operations"])) {
+        if (RESERVED_RULE_KEYS.has(provider)) {
+          issues.push({ path: `operations.${provider}`, message: "reserved provider key" });
+          continue;
+        }
+        const rules: OperationRules = {};
+        if (!isPlainObject(entries)) {
+          issues.push({ path: `operations.${provider}`, message: "expected operation rules" });
+          continue;
+        }
+        for (const [operation, entry] of Object.entries(entries)) {
+          if (
+            !["chat", "image", "classifier", "deferred", "auth", "discovery", "probe"].includes(operation)
+          ) {
+            issues.push({ path: `operations.${provider}.${operation}`, message: "unknown operation" });
+            continue;
+          }
+          const rule = parseRule(entry, `operations.${provider}.${operation}`, issues);
+          if (rule) rules[operation as keyof OperationRules] = rule;
+        }
+        operations[provider] = rules;
+      }
+    value.operations = operations;
+  }
+
   if (raw["default"] !== undefined) {
     const rule = parseRule(raw["default"], "default", issues);
     if (rule) value.default = rule;
@@ -327,6 +384,12 @@ export function mergeRawConfig(base: RawConfig, override: RawConfig): RawConfig 
   const providers = { ...base.providers, ...override.providers };
   const hosts = { ...base.hosts, ...override.hosts };
   const projectAccess = { ...base.projectAccess, ...override.projectAccess };
+  if (base.operations !== undefined || override.operations !== undefined) {
+    merged.operations = { ...base.operations };
+    for (const [provider, rules] of Object.entries(override.operations ?? {})) {
+      merged.operations[provider] = { ...base.operations?.[provider], ...rules };
+    }
+  }
   if (Object.keys(providers).length > 0) merged.providers = providers;
   if (Object.keys(hosts).length > 0) merged.hosts = hosts;
   if (Object.keys(projectAccess).length > 0) merged.projectAccess = projectAccess;
@@ -343,6 +406,9 @@ function withDefaults(raw: RawConfig): Config {
     statusLine: raw.statusLine ?? DEFAULT_CONFIG.statusLine,
     statusLineShowDirect: raw.statusLineShowDirect ?? DEFAULT_CONFIG.statusLineShowDirect,
     projectAccess: raw.projectAccess ?? {},
+    failureMode: raw.failureMode ?? DEFAULT_CONFIG.failureMode,
+    nodeHttp: raw.nodeHttp ?? DEFAULT_CONFIG.nodeHttp,
+    operations: raw.operations ?? {},
   };
 }
 
@@ -385,6 +451,16 @@ export function buildConfig(layers: readonly ConfigLayer[]): ConfigBuildResult {
 export function serializeRawConfig(raw: RawConfig): string {
   const body: Record<string, unknown> = { $schema: "https://unpkg.com/pi-provider-proxy/schema.json" };
   if (raw.enabled !== undefined) body["enabled"] = raw.enabled;
+  if (raw.failureMode !== undefined) body["failureMode"] = raw.failureMode;
+  if (raw.nodeHttp !== undefined) body["nodeHttp"] = raw.nodeHttp;
+  if (raw.operations !== undefined && Object.keys(raw.operations).length > 0) {
+    body["operations"] = Object.fromEntries(
+      sortedEntries(raw.operations).map(([provider, rules]) => [
+        provider,
+        Object.fromEntries(sortedEntries(rules).map(([operation, rule]) => [operation, serializeRule(rule)])),
+      ]),
+    );
+  }
   if (raw.default !== undefined) body["default"] = serializeRule(raw.default);
   if (raw.loopbackAlwaysDirect !== undefined) body["loopbackAlwaysDirect"] = raw.loopbackAlwaysDirect;
   if (raw.statusLine !== undefined) body["statusLine"] = raw.statusLine;
@@ -416,6 +492,9 @@ export function serializeConfig(config: Config): string {
     statusLine: config.statusLine,
     statusLineShowDirect: config.statusLineShowDirect,
     projectAccess: config.projectAccess,
+    failureMode: config.failureMode,
+    nodeHttp: config.nodeHttp,
+    operations: config.operations,
   });
 }
 

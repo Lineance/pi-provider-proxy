@@ -5,6 +5,11 @@
  * is unit testable without a network or a pi process.
  */
 import { proxyUrlFor, redactProxyUrl, type Config, type RouteRule } from "./config.js";
+import type { Operation } from "./context.js";
+
+export class RoutingError extends Error {
+  override readonly name = "RoutingError";
+}
 
 export type Route =
   | { kind: "direct"; reason: string }
@@ -15,6 +20,8 @@ export interface ResolveContext {
   config: Config;
   /** host → every provider that uses it, built from pi's model registry. */
   hostToProviders: ReadonlyMap<string, readonly string[]>;
+  provider?: string | undefined;
+  operation?: Operation | undefined;
 }
 
 const IPV4_DOTTED = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -119,6 +126,7 @@ function routeFromRule(rule: RouteRule, config: Config, reason: string): Route {
     case "proxy": {
       const url = proxyUrlFor(rule, config);
       if (!url) {
+        if (config.failureMode === "strict") throw new RoutingError(`${reason}: proxy URL is missing`);
         return {
           kind: "inherit",
           reason: `${reason} requested proxy but no proxy URL is configured (set default.proxy or a rule proxy)`,
@@ -155,8 +163,26 @@ export function resolveRoute(host: string, context: ResolveContext): Route {
     if (rule) return routeFromRule(rule, config, `hosts[${hostKey}]`);
   }
 
-  // A host can belong to several providers (several APIs behind one gateway).
-  // The first claimant with an explicit rule wins; otherwise the default applies.
+  // A request-local provider is authoritative, including on auth/discovery hosts.
+  if (context.provider !== undefined) {
+    const provider = context.provider;
+    const operationRule =
+      context.operation === undefined ? undefined : config.operations[provider]?.[context.operation];
+    if (operationRule)
+      return routeFromRule(operationRule, config, `operations[${provider}].${context.operation ?? ""}`);
+    const rule = Object.hasOwn(config.providers, provider) ? config.providers[provider] : undefined;
+    return routeFromRule(
+      rule ?? config.default,
+      config,
+      rule ? `providers[${provider}] (request context)` : "default (request context)",
+    );
+  }
+
+  const claimants = providersForHost(normalized, context);
+  if (config.failureMode === "strict" && claimants.length > 1) {
+    throw new RoutingError(`ambiguous provider for ${normalized}; use a host rule or a scoped Provider call`);
+  }
+  // Legacy compat behaviour is retained only for unscoped requests. Diagnostics warn.
   for (const provider of providersForHost(normalized, context)) {
     if (!Object.hasOwn(config.providers, provider)) continue;
     const rule = config.providers[provider];
@@ -178,7 +204,9 @@ export function explainRoute(host: string, context: ResolveContext): string[] {
   const route = resolveRoute(normalized, context);
   const lines = [
     `host: ${normalized}`,
-    `provider: ${providers.length > 0 ? providers.join(", ") : "(unknown — no model uses this host)"}`,
+    `provider: ${context.provider ?? (providers.length > 0 ? providers.join(", ") : "(unknown — no model uses this host)")}`,
+    `operation: ${context.operation ?? "unscoped"}`,
+    `failure policy: ${context.config.failureMode}`,
     `extension: ${context.config.enabled ? "enabled" : "disabled"}`,
     `route: ${formatRoute(route)}`,
     `reason: ${route.reason}`,

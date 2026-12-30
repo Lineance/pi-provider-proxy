@@ -58,6 +58,24 @@ jobs:
       - name: Smoke test — load the built extension
         run: node scripts/smoke-load.mjs
 
+      - name: Real local transports (TLS certificates stay in memory)
+        run: npm run test:runtime
+
+      - name: Real Pi RPC loader and provider routing
+        run: npm run test:pi
+
+      - name: Bun 1.4.4 native WebSocket and SDK runtime (Pi 1.12 binary runtime)
+        if: matrix.node == 24
+        run: npm exec --yes --package=bun@1.4.4 -- bun scripts/runtime-smoke.mjs
+
+      - name: Bun 1.5.0 native WebSocket and SDK runtime
+        if: matrix.node == 24
+        run: npm exec --yes --package=bun@1.5.0 -- bun scripts/runtime-smoke.mjs
+
+      - name: Pinned official standalone Pi (checksum verified, temporary only)
+        if: matrix.node == 24
+        run: npm run test:standalone
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest

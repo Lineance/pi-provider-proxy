@@ -3,6 +3,46 @@
 All notable changes to this project are documented here. pi reads this file and shows entries newer
 than the installed version after an update, so keep headings in `## [version]` form.
 
+## [0.3.0] - 2026-12-30
+
+### Changed
+
+- Footer is now a minimal `proxy: active/off/error/inactive` badge. Provider names, URLs and ports
+  remain in `/proxy` diagnostics. Auto visibility includes default/host/operation proxy rules;
+  `statusLineShowDirect` remains a legacy visibility toggle without enabling route details.
+
+### Added
+
+- Request-local provider/operation routing, including concurrent providers sharing one origin.
+- Reversible effective-Provider instrumentation for chat, images, classifiers, deferred operations,
+  login, credential refresh and model discovery; no provider re-registration or auth-store changes.
+- Operation rules, `compat`/`strict` failure policy, `/proxy coverage`, richer route statistics and
+  explicit unauthenticated WebSocket handshake probes.
+- Native Bun WebSocket routing with a reload-safe cached-constructor relay; request-level Codex and
+  Bedrock environment adaptation; opt-in scoped Node HTTP(S) bridge for ordinary SDK credential clients.
+- Provider-scoped, reversible native fetch bridge for standalone Pi builds whose native fetch ignores
+  undici dispatchers; managed SDK fetch injection and streaming native Request/FormData conversion.
+- Active-call route-change protection and host-shared session-cache cleanup before hot switching.
+- In-memory TLS fixtures and real HTTP/SSE/HTTPS/WS/WSS/SDK tests, Node/Bun runtime smoke tests and
+  real Pi RPC/standalone-binary validation scripts using only local mock endpoints.
+
+### Fixed
+
+- Undici WebSocket is correctly recognized as dispatcher-routable instead of blanket-excluded.
+- Probes preserve complete base URLs; catalogs include image/classifier-only and zero-model providers.
+- Probe output distinguishes reachability from authentication and from observed interception, and
+  omits sensitive endpoint paths/query strings.
+- Fresh undici installations without an initial global dispatcher receive a valid inherit baseline.
+- Timeout tuning changes rebuild the router; owned undici route-agent cache is bounded.
+- IP-literal SNI on HTTPS proxy connections is normalized for Bun without disabling peer validation.
+
+### Compatibility
+
+- Existing configuration remains valid. Strict policy and the Node HTTP bridge are opt-in.
+- Full Provider instrumentation targets Pi 1.12+ and Node 22.19+ or the standalone binary.
+- Coverage limits for startup traffic, frozen/replaced providers, custom agents/HTTP2 and external
+  processes are documented and exposed rather than presented as process-wide guarantees.
+
 ## [0.2.0] - 2026-12-27
 
 Security and correctness hardening from two full implementation audits.

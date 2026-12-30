@@ -4,18 +4,25 @@
 [![npm version](https://img.shields.io/npm/v/pi-provider-proxy.svg)](https://www.npmjs.com/package/pi-provider-proxy)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Per-provider HTTP proxy routing for [pi](https://github.com/earendil-works/pi).
+Provider-scoped proxy routing for [pi](https://github.com/earendil-works/pi): HTTP/SSE/JSON,
+WebSocket, SDK calls, authentication and model discovery — with explicit coverage diagnostics.
 
 Turn the proxy **on or off for each provider**, give a single provider its own proxy, and switch at
-runtime with `/proxy` — no restart, no editing `settings.json`, no patching `fetch`.
+runtime with `/proxy` — no editing `settings.json` or Pi core files. Native fetch compatibility
+uses a reversible, Provider-scoped bridge; unscoped calls keep the host's behavior.
 
 ```
-proxy · provider-a→p:7890
+proxy: active
 ```
 
-The line is quiet by design: `direct` rules are **not** advertised (they are the "nothing special"
-case), and `statusLine: "auto"` only renders when a provider is actually proxied, the extension is
-switched off, or the dispatcher failed to install.
+The footer is deliberately minimal: `proxy: active`, `proxy: off`, `proxy: error`, or
+`proxy: inactive` when installation is disabled/not ready. `active` means the routing extension is
+enabled and installed, not proof of a live proxied connection. No provider names, proxy ports or
+route details appear here; use `/proxy` or `/proxy coverage` for those.
+
+`statusLine: "auto"` stays hidden when there are no proxy rules. It recognizes provider, host,
+default and operation rules, and still shows off/error states. `always` forces the minimal badge;
+`off` hides it. The legacy `statusLineShowDirect` option only affects auto visibility, never detail.
 
 ---
 
@@ -34,11 +41,15 @@ startup. Real setups need per-provider decisions:
 
 `pi-provider-proxy` adds exactly that layer. It installs a routing
 [undici `Dispatcher`](https://undici.nodejs.org/#/docs/api/Dispatcher) as pi's global dispatcher and
-decides **per request origin** whether the request goes direct, through a specific proxy, or
-"inherit" (pi's own behaviour).
+decides whether a request goes direct, through a specific proxy, or "inherit" (pi's own behaviour).
+Writable public Provider methods also establish an asynchronous provider/operation context, so two
+providers sharing the same origin can use different proxies concurrently. An optional Node HTTP(S)
+bridge covers ordinary SDK credential clients outside undici.
 
-It does not replace pi's providers, models or credentials, and it drives pi's existing undici
-fetcher instead of patching `fetch`. pi 1.6+ ships as a standalone binary with undici embedded, so
+It does not replace pi's providers, models or credentials. Undici consumers use the dispatcher;
+when the host's fetch is native, scoped calls use the resolved transport through a reversible
+fetch bridge (and request-option injection for SDKs that captured fetch earlier). Unscoped and
+inherit fetch calls retain the original function's behavior. Pi standalone binaries embed undici, so
 the extension carries an undici dependency of its own for that case and shares the process-wide
 dispatcher slot with pi — see [docs/architecture.md](docs/architecture.md).
 
@@ -56,7 +67,8 @@ cd pi-provider-proxy && npm install && npm run build
 pi install ./pi-provider-proxy        # or: pi -e ./pi-provider-proxy   (one run only)
 ```
 
-Requires pi with Node 22+, or the standalone pi binary (pi 1.6+).
+Full provider instrumentation requires **Pi 1.12+**, using Node **22.19+** or the standalone binary.
+No Pi core files or provider registrations are replaced.
 
 Restart pi. Run `/proxy` to confirm the dispatcher is installed:
 
@@ -78,9 +90,15 @@ status line: auto (direct rules hidden)
 /proxy provider-b direct
 /proxy test provider-a
 /proxy why api.example.com
+/proxy coverage
+/proxy operation provider-a auth direct
+/proxy adapter node-http on
+/proxy policy strict
 ```
 
-Rules are written to `~/.pi/agent/pi-provider-proxy.json` and take effect on the next request.
+Rules are written to `~/.pi/agent/pi-provider-proxy.json`. Route changes are refused while intercepted
+provider calls/probes are active. Once idle, shared session caches are retired before new requests
+use the updated route. Cosmetic status changes do not retire connections.
 
 ## Commands
 
@@ -99,7 +117,7 @@ Rules are written to `~/.pi/agent/pi-provider-proxy.json` and take effect on the
 | `/proxy stats`                        | Request counters (`direct` / `proxy` / `inherit` / `errors`)                                              |
 | `/proxy status`                       | Show status-line settings and a live preview                                                              |
 | `/proxy status auto`·`always`·`off`   | When the footer line renders (`auto`: only when something is proxied, disabled or broken)                 |
-| `/proxy status direct on`·`off`       | Whether `direct` rules are listed in the footer (default: hidden)                                         |
+| `/proxy status direct on`·`off`       | Legacy: show the minimal badge for direct-only rules in auto mode                                         |
 | `/proxy project`                      | Project-layer status for this directory (decision, file state, effective state)                           |
 | `/proxy project allow`·`deny`·`clear` | Enable / forbid / forget this directory's project config (always recorded in the **global** config)       |
 | `/proxy reload`                       | Re-read config and the session's provider catalogue                                                       |
@@ -107,6 +125,23 @@ Rules are written to `~/.pi/agent/pi-provider-proxy.json` and take effect on the
 
 Add `--project` (`-p`) to any mutating command to write `<cwd>/.pi/pi-provider-proxy.json` instead of
 the global file.
+
+### Additional commands
+
+| Command                                                | Meaning                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `/proxy coverage [provider]`                           | Installed adapters, intercepted Provider methods and known gaps; installation is not proof of a successful call |
+| `/proxy operation <provider> <operation> <mode> [url]` | Override `chat`, `image`, `classifier`, `deferred`, `auth`, `discovery` or `probe`                              |
+| `/proxy operation <provider> <operation> clear`        | Remove an operation override (`inherit` instead explicitly selects Pi's behavior)                               |
+| `/proxy policy compat\|strict`                         | Preserve legacy fallback behavior or block local routing failures on intercepted paths                          |
+| `/proxy adapter node-http on\|off`                     | Opt in/out of scoped Node HTTP(S) routing for SDK credential clients                                            |
+| `/proxy why <provider> [operation]`                    | Explain the provider/operation route                                                                            |
+| `/proxy test <provider> websocket <ws(s)://url>`       | Explicit unauthenticated handshake; never guesses a provider's WebSocket path                                   |
+
+`/proxy stats` also shows recent host/provider/operation/adapter metadata. Probes never log endpoint
+query strings and do not test provider credentials or spend model tokens. HTTP probes dial the
+original base URL including its protocol, port and path. A success with interception **not observed**
+is explicitly marked, rather than presented as verified proxy routing.
 
 ## Configuration
 
@@ -136,6 +171,11 @@ directory exactly as pi reports it: symlink/junction/subst variants of the same 
   "loopbackAlwaysDirect": true,
   "statusLine": "auto",
   "statusLineShowDirect": false,
+  "failureMode": "compat",
+  "nodeHttp": false,
+  "operations": {
+    "provider-a": { "auth": "direct", "discovery": "inherit" },
+  },
   "projectAccess": {
     "C:\\Code\\trusted-repo": "allow", // which directories may load their own layer
     "C:\\Code\\untrusted-repo": "deny",
@@ -152,7 +192,15 @@ directory exactly as pi reports it: symlink/junction/subst variants of the same 
 | `proxy`   | Always use the rule's proxy URL (or `default.proxy` if the rule has none).                                                                                  |
 
 Precedence: `enabled: false` → private/loopback guard → `hosts` rule (exact, then longest `*.` match,
-then `*`) → `providers` rule → `default` → `inherit`.
+then `*`) → scoped `operations` rule → scoped `providers` rule → `default`.
+Without a request context, compat retains the legacy host-to-provider fallback; strict rejects
+ambiguous shared hosts. Use an explicit host rule for unscoped traffic.
+
+New fields: `failureMode` (`compat` by default), `nodeHttp` (false by default), and `operations`
+(provider → operation → rule). Operation layers merge per provider and operation. Old configs remain
+valid. `strict` blocks missing proxy URLs, ambiguous unscoped routes, invalid scoped routing config,
+local router/agent failures and caller-supplied custom fetch implementations. **It is not an OS
+network sandbox and cannot constrain paths the extension did not intercept.**
 
 ### Fields
 
@@ -164,11 +212,12 @@ then `*`) → `providers` rule → `default` → `inherit`.
 | `hosts`                | map                         | `{}`        | Raw host rules: `api.x.test`, `*.x.test`, `*`                                                        |
 | `loopbackAlwaysDirect` | boolean                     | `true`      | Keeps loopback / link-local / RFC1918 / `.local` off the proxy                                       |
 | `statusLine`           | `auto` \| `always` \| `off` | `auto`      | Footer summary; `auto` shows it only when something is proxied, disabled or broken                   |
-| `statusLineShowDirect` | boolean                     | `false`     | Also list `direct` / `inherit` rules in the footer                                                   |
+| `statusLineShowDirect` | boolean                     | `false`     | Legacy auto-visibility trigger for direct/inherit-only rules; no route details                       |
 | `projectAccess`        | map of `"allow" \| "deny"`  | `{}`        | Which directories may load their own layer. Global layer only — a project can never allowlist itself |
 
-Proxy URLs must be `http://` or `https://`. undici's `ProxyAgent` does not speak SOCKS; point the
-rule at your client's mixed/HTTP port instead (Clash/mihomo `mixed-port` is HTTP, e.g. `7890`).
+Proxy URLs must be `http://` or `https://`. This extension deliberately supports HTTP(S) routes
+across its adapters; SOCKS/PAC are outside this release. Point rules at your client's mixed/HTTP
+port (Clash/mihomo `mixed-port` is HTTP, e.g. `7890`).
 
 ## Recipes
 
@@ -212,11 +261,33 @@ instead of conflict.
 - Timers for `direct` and `proxy` agents follow `httpIdleTimeoutMs` from pi's settings (default 5 min).
 - `NO_PROXY` is not re-implemented here: `inherit` delegates, `direct` bypasses everything, `proxy`
   uses the given proxy unconditionally.
-- WebSocket transports (`transport: "websocket"` providers such as Codex Responses) do **not** go
-  through undici dispatchers. This extension cannot route them; `/proxy` prints a note when it sees
-  such a provider.
+- **Undici WebSocket does use the dispatcher.** Native Bun WebSocket uses a reversible constructor
+  bridge, including a relay for constructors Pi cached before `/reload`. All four Codex preferences
+  (`sse`, `websocket`, `websocket-cached`, `auto`) preserve their original semantics and fallback.
+- Bedrock uses its own AWS HTTP/HTTP2 handler. Its proxy selection is adapted through request-level
+  environment overrides, not global environment mutation. Strict proxied Bedrock requires
+  `nodeHttp: true` to enforce per-target rules on ordinary credential HTTP requests.
+- Google ADC/Gaxios and other node-fetch credential clients may bypass undici. Enable the optional
+  scoped bridge with `/proxy adapter node-http on`. Unknown custom agents remain partial in compat
+  and are rejected in strict mode; arbitrary HTTP2/custom handlers are not covered.
+
+## Coverage boundaries
+
+Public Provider methods cover chat, images, classifiers, deferred work, login, credential refresh
+and model discovery. Frozen methods and shared auth objects without an unambiguous owner are
+reported. Object reconciliation runs at session/agent/turn start, model selection and proxy commands.
+
+Requests before `session_start`, replacements used before the next reconciliation, arbitrary captured
+clients/constructors, custom sockets/HTTP2 handlers, external credential processes and browser traffic
+are not guaranteed. The extension does not read/replace your auth store or globally rewrite
+`process.env`. Its native fetch bridge changes only requests with a Provider scope; arbitrary
+pre-captured native fetch functions and native-only custom transport options remain explicit coverage
+limits. Use `/proxy coverage` rather than assuming every request was intercepted.
 
 ## Safety and failure behaviour
+
+Fallback rows below describe `compat`; strict blocks local routing/agent failures instead. A broken
+proxy's network request is not retried through inherit in either mode.
 
 | Situation                                              | Behaviour                                                                                         |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
@@ -260,14 +331,21 @@ That is pi's `httpProxy`/`HTTPS_PROXY`/`NO_PROXY` at work (or another extension'
 npm install
 npm run verify   # typecheck → lint → format:check → coverage → build → publint/attw → size guard
 npm test
+npm run test:runtime             # real local HTTP/SSE/HTTPS/WS/WSS/SDK sockets
+bun scripts/runtime-smoke.mjs     # native Bun WebSocket as well
+npm run test:pi                   # actual npm Pi loader + isolated RPC + local model
+npm run test:standalone           # pinned, checksum-verified official binary; temporary only
+# Or: PI_SMOKE_BIN=/path/to/pi npm run test:pi
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the routing model and the reason a
 dispatcher-level implementation beats patching `fetch`.
 
 Layout: `src/core/*` is the routing engine (pure functions + dispatcher, no pi imports),
-`src/extension/*` is the pi integration (state, `/proxy`, footer), `test/fixtures/*` provides a fake
-undici plus a real CONNECT proxy for the socket-level integration test.
+`src/extension/*` is the pi integration (state, `/proxy`, footer), `test/fixtures/*` provides fake
+providers/undici and recording local network servers/proxies. TLS test certificates and keys are
+generated only in memory, trusted per test client, never saved to credential files. Tests never
+disable certificate verification or change a system trust store.
 
 ## License
 

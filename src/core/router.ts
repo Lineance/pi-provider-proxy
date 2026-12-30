@@ -12,6 +12,8 @@ import { redactProxyUrl } from "./config.js";
 import { debug, warn } from "./log.js";
 import { normalizeHost, type Route } from "./resolve.js";
 import type { ProxyStats } from "./stats.js";
+import { RoutingError } from "./resolve.js";
+import { proxyClientFactory } from "./proxy-client.js";
 
 /** Marker used to detect "our router is already installed". */
 export const ROUTER_MARKER = Symbol.for("pi-provider-proxy.router");
@@ -40,6 +42,7 @@ export interface RouterOptions {
   inherit: Dispatcher;
   stats: ProxyStats;
   tuning?: Partial<AgentTuning> | undefined;
+  strict?: (() => boolean) | undefined;
 }
 
 export interface RouterHandle {
@@ -84,6 +87,13 @@ export function createRouter(options: RouterOptions): RouterHandle {
     const existing = agents.get(key);
     if (existing !== undefined) return existing;
     const created = factory();
+    if (agents.size >= 64) {
+      const first = agents.entries().next().value;
+      if (first) {
+        agents.delete(first[0]);
+        void first[1].close().catch(() => undefined);
+      }
+    }
     agents.set(key, created);
     return created;
   };
@@ -93,7 +103,13 @@ export function createRouter(options: RouterOptions): RouterHandle {
   const proxyAgent = (url: string): Dispatcher =>
     cachedAgent(
       `proxy:${url}`,
-      () => new undici.ProxyAgent({ uri: url, proxyTunnel: true, ...agentOptions }),
+      () =>
+        new undici.ProxyAgent({
+          uri: url,
+          proxyTunnel: true,
+          ...agentOptions,
+          clientFactory: proxyClientFactory(undici),
+        }),
     );
 
   const closeAll = async (): Promise<void> => {
@@ -114,6 +130,7 @@ export function createRouter(options: RouterOptions): RouterHandle {
 
   class ProviderProxyRouter extends undici.Dispatcher {
     override dispatch(request: DispatcherRequestOptions, handler: DispatcherHandler): boolean {
+      if (closed) throw new RoutingError("routing dispatcher is closed");
       const host = hostFromOrigin(request.origin);
       if (host === undefined) return inherit.dispatch(request, handler);
 
@@ -122,7 +139,11 @@ export function createRouter(options: RouterOptions): RouterHandle {
         route = options.resolveRoute(host);
       } catch (error) {
         stats.recordError();
-        warn(`route resolution failed for ${host}, falling back to inherit: ${String(error)}`);
+        if (options.strict?.())
+          throw error instanceof RoutingError
+            ? error
+            : new RoutingError("route resolution failed; request blocked");
+        warn(`route resolution failed for ${host}, falling back to inherit`);
         route = { kind: "inherit", reason: "resolver error" };
       }
 
@@ -137,9 +158,10 @@ export function createRouter(options: RouterOptions): RouterHandle {
       try {
         target =
           route.kind === "direct" ? directAgent() : route.kind === "proxy" ? proxyAgent(route.url) : inherit;
-      } catch (error) {
+      } catch (_error) {
         stats.recordError();
-        warn(`agent for ${route.kind} failed for ${host}, falling back to inherit: ${String(error)}`);
+        if (options.strict?.()) throw new RoutingError("route agent creation failed; request blocked");
+        warn(`agent for ${route.kind} failed for ${host}, falling back to inherit`);
         target = inherit;
       }
       return target.dispatch(request, handler);

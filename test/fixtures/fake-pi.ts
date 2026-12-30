@@ -20,7 +20,8 @@ export interface FakeUi {
 
 export interface FakeContextOptions {
   cwd?: string;
-  models?: readonly { provider: string; baseUrl: string }[];
+  models?: readonly { provider: string; baseUrl: string; api?: string; type?: string }[];
+  providers?: Record<string, unknown>;
   projectTrusted?: boolean;
 }
 
@@ -48,8 +49,11 @@ export function createFakeContext(options: FakeContextOptions = {}): {
     ui,
     isProjectTrusted: () => options.projectTrusted ?? false,
     modelRegistry: {
-      getAll: () => options.models ?? [],
-      getProvider: () => undefined,
+      getAll: () =>
+        (options.models ?? []).filter((model) => model.type === undefined || model.type === "chat"),
+      getModelsOfType: (type: string) => (options.models ?? []).filter((model) => model.type === type),
+      getProvider: (id: string) => options.providers?.[id],
+      getRegisteredProviderIds: () => Object.keys(options.providers ?? {}),
       getAvailable: () => options.models ?? [],
     },
     sessionManager: {

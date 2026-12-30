@@ -236,7 +236,8 @@ function asUndiciModule(loaded: unknown): UndiciModule | undefined {
  * so it cannot be loaded from disk at all. The packaged copy covers that case:
  * undici keeps the process-wide dispatcher in `globalThis` under
  * `Symbol.for("undici.globalDispatcher.2")`, and every copy reads and writes the
- * same slot, so a dispatcher installed from here still drives pi's fetcher.
+ * same slot, so a dispatcher installed from here drives undici consumers.
+ * A native host fetch needs the separate provider-scoped fetch bridge.
  */
 export async function resolveUndici(options: UndiciResolutionOptions = {}): Promise<UndiciResolution> {
   const resolveFromAnchor = options.resolveFromAnchor ?? defaultResolveFromAnchor;

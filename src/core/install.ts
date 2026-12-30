@@ -10,6 +10,7 @@
 import type { Dispatcher, UndiciModule, UndiciResolution } from "../types.js";
 import { debug } from "./log.js";
 import type { Route } from "./resolve.js";
+import type { FetchTransport } from "./fetch.js";
 import { createRouter, isProviderProxyRouter, type AgentTuning, type RouterHandle } from "./router.js";
 import type { ProxyStats } from "./stats.js";
 import { errorMessage, resolveUndiciCached, type UndiciResolutionOptions } from "./undici.js";
@@ -28,6 +29,7 @@ export interface InstallerOptions {
   resolveRoute(host: string): Route;
   stats: ProxyStats;
   tuning?: Partial<AgentTuning> | undefined;
+  strict?: (() => boolean) | undefined;
   env?: Record<string, string | undefined> | undefined;
   /** Recorded once, used to detect "someone else replaced the dispatcher". */
   onReinstalled?: (() => void) | undefined;
@@ -41,6 +43,7 @@ export class DispatcherInstaller {
   private previous: Dispatcher | undefined;
   private state: InstallState = { status: "disabled", reason: "not installed yet" };
   private disabledReason: string | undefined;
+  private tuningChanged = false;
 
   constructor(private readonly options: InstallerOptions) {
     const env = options.env ?? process.env;
@@ -52,6 +55,21 @@ export class DispatcherInstaller {
 
   getState(): InstallState {
     return this.state;
+  }
+
+  getWebSocket(): unknown {
+    return this.module?.WebSocket;
+  }
+
+  getFetchTransport(): FetchTransport | undefined {
+    if (!this.module?.fetch || !this.handle) return undefined;
+    return { fetch: this.module.fetch, dispatcher: this.handle.dispatcher, Request: this.module.Request };
+  }
+
+  setTuning(tuning: Partial<AgentTuning>): void {
+    if (JSON.stringify(this.options.tuning) === JSON.stringify(tuning)) return;
+    this.options.tuning = tuning;
+    this.tuningChanged = true;
   }
 
   /** One-line diagnostics for notifications and `/proxy`. */
@@ -77,13 +95,15 @@ export class DispatcherInstaller {
       return this.state;
     }
 
-    if (this.isActive()) return this.state;
+    if (this.isActive() && !this.tuningChanged) return this.state;
 
     try {
       const resolution = await this.resolve();
       const { module } = resolution;
       this.module = module;
-      const current = module.getGlobalDispatcher();
+      // A fresh undici resolution restores its import-time global side effects;
+      // outside Pi there may consequently be no dispatcher yet.
+      const current = module.getGlobalDispatcher() ?? new module.Agent();
       // Mixed-generation note: if pi's process had undici 7 while we loaded an
       // undici 8 copy, getGlobalDispatcher() would lazily fill the empty
       // current slot and mirror a wrapper over pi's dispatcher in the legacy
@@ -91,7 +111,8 @@ export class DispatcherInstaller {
       // scenario is theoretical (every standalone pi binary ships undici 8,
       // and a Node pi resolves pi's own copy), so the install-time capture is
       // accepted as best-effort.
-      const alreadyOurs = this.handle?.dispatcher === current;
+      const alreadyOurs = this.handle?.dispatcher === current && !this.tuningChanged;
+      this.tuningChanged = false;
 
       if (!alreadyOurs) {
         if (this.handle !== undefined) {
@@ -115,6 +136,7 @@ export class DispatcherInstaller {
           inherit: inheritTarget,
           stats: this.options.stats,
           tuning: this.options.tuning,
+          strict: this.options.strict,
         });
 
         module.setGlobalDispatcher(this.handle.dispatcher);
