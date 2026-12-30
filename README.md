@@ -79,14 +79,14 @@ default: inherit
 config: ~/.pi/agent/pi-provider-proxy.json
 
 providers:
-  provider-a           proxy via http://127.0.0.1:7890 → proxy http://127.0.0.1:7890  [api.example.com]
-status line: auto (direct rules hidden)
+  provider-a           proxy via http://127.0.0.1:8080 → proxy http://127.0.0.1:8080  [api.example.com]
+status line: auto (minimal; legacy direct-only visibility: off)
 ```
 
 ## Quick start
 
 ```text
-/proxy provider-a proxy http://127.0.0.1:7890
+/proxy provider-a proxy http://127.0.0.1:8080
 /proxy provider-b direct
 /proxy test provider-a
 /proxy why api.example.com
@@ -163,7 +163,7 @@ directory exactly as pi reports it: symlink/junction/subst variants of the same 
   "providers": {
     "provider-a": { "mode": "proxy" }, // use default.proxy
     "provider-b": "direct", // shorthand string form
-    "corp-llm": { "mode": "proxy", "proxy": "http://10.0.0.9:3128" },
+    "provider-c": { "mode": "proxy", "proxy": "http://proxy.example.com:8080" },
   },
   "hosts": {
     "*.internal.test": "direct",
@@ -177,8 +177,8 @@ directory exactly as pi reports it: symlink/junction/subst variants of the same 
     "provider-a": { "auth": "direct", "discovery": "inherit" },
   },
   "projectAccess": {
-    "C:\\Code\\trusted-repo": "allow", // which directories may load their own layer
-    "C:\\Code\\untrusted-repo": "deny",
+    "/path/to/trusted-project": "allow", // which directories may load their own layer
+    "/path/to/untrusted-project": "deny",
   },
 }
 ```
@@ -216,22 +216,25 @@ network sandbox and cannot constrain paths the extension did not intercept.**
 | `projectAccess`        | map of `"allow" \| "deny"`  | `{}`        | Which directories may load their own layer. Global layer only — a project can never allowlist itself |
 
 Proxy URLs must be `http://` or `https://`. This extension deliberately supports HTTP(S) routes
-across its adapters; SOCKS/PAC are outside this release. Point rules at your client's mixed/HTTP
-port (Clash/mihomo `mixed-port` is HTTP, e.g. `7890`).
+across its adapters; SOCKS/PAC are outside this release. Use your proxy service's HTTP(S) listener,
+for example `http://127.0.0.1:8080`.
+
+Examples use placeholder provider IDs, hostnames, ports and directories. Replace them with values
+appropriate for your environment.
 
 ## Recipes
 
 ### Provider that needs a proxy, everything else direct
 
 ```jsonc
-{ "default": "direct", "providers": { "provider-a": { "mode": "proxy", "proxy": "http://127.0.0.1:7890" } } }
+{ "default": "direct", "providers": { "provider-a": { "mode": "proxy", "proxy": "http://127.0.0.1:8080" } } }
 ```
 
 ### Proxy by default, but AI endpoints direct
 
 ```jsonc
 {
-  "default": { "mode": "proxy", "proxy": "http://127.0.0.1:7890" },
+  "default": { "mode": "proxy", "proxy": "http://127.0.0.1:8080" },
   "providers": { "provider-a": "direct", "provider-b": "direct" },
 }
 ```
